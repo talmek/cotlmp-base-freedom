@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Reflection;
 using BepInEx.Logging;
 using UnityEngine;
+using UnityCamera = UnityEngine.Camera;
 
 namespace COTLMP.BaseFreedom.Followers;
 
@@ -80,7 +81,7 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
             return;
         }
 
-        Camera? worldCamera = Camera.main;
+        UnityCamera? worldCamera = UnityCamera.main;
         if (worldCamera == null)
         {
             if (!_warnedNoCamera)
@@ -120,7 +121,7 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
         _log.LogInfo("[BF-FOLLOWER-LAYOUT] STOPPED");
     }
 
-    private void PositionSessionWheel(object session, Camera worldCamera)
+    private void PositionSessionWheel(object session, UnityCamera worldCamera)
     {
         try
         {
@@ -157,7 +158,7 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
             }
 
             Canvas? canvas = wheelRect.GetComponentInParent<Canvas>();
-            Camera? uiCamera = canvas != null && canvas.renderMode != RenderMode.ScreenSpaceOverlay
+            UnityCamera? uiCamera = canvas != null && canvas.renderMode != RenderMode.ScreenSpaceOverlay
                 ? canvas.worldCamera ?? worldCamera
                 : null;
 
