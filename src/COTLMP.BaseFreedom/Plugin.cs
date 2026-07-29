@@ -12,13 +12,14 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "com.kauay.cotlmp.basefreedom";
     public const string PluginName = "COTLMP Base Freedom";
-    public const string PluginVersion = "0.3.1";
+    public const string PluginVersion = "0.4.0";
 
     internal static ManualLogSource Log { get; private set; } = null!;
     internal static PluginConfig Settings { get; private set; } = null!;
 
     private Harmony? _harmony;
     private RuntimeDiagnostics? _runtimeDiagnostics;
+    private InteractionRecorder? _interactionRecorder;
     private BaseCameraZoomController? _baseCameraZoomController;
 
     private void Awake()
@@ -41,12 +42,19 @@ public sealed class Plugin : BaseUnityPlugin
             _runtimeDiagnostics.Start();
         }
 
+        if (Settings.InteractionRecorderEnabled.Value)
+        {
+            _interactionRecorder = new InteractionRecorder(Log, Settings);
+            _interactionRecorder.Start();
+        }
+
         Log.LogInfo($"{PluginName} carregado com sucesso.");
     }
 
     private void Update()
     {
         _runtimeDiagnostics?.Tick();
+        _interactionRecorder?.Tick();
     }
 
     private void LateUpdate()
@@ -60,6 +68,9 @@ public sealed class Plugin : BaseUnityPlugin
         {
             _baseCameraZoomController?.Dispose();
             _baseCameraZoomController = null;
+
+            _interactionRecorder?.Dispose();
+            _interactionRecorder = null;
 
             _runtimeDiagnostics?.Dispose();
             _runtimeDiagnostics = null;
