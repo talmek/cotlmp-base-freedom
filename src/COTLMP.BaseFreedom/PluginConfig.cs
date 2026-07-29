@@ -18,6 +18,7 @@ internal sealed class PluginConfig
         ConfigEntry<int> interactionRecorderMaximumObjects,
         ConfigEntry<bool> interactionRecorderLogMemberValues,
         ConfigEntry<bool> independentPlantingEnabled,
+        ConfigEntry<bool> independentFollowerInteractionsEnabled,
         ConfigEntry<bool> cameraEnabled,
         ConfigEntry<float> cameraMaximumDistance,
         ConfigEntry<float> cameraSeparationDeadZone,
@@ -38,6 +39,7 @@ internal sealed class PluginConfig
         InteractionRecorderMaximumObjects = interactionRecorderMaximumObjects;
         InteractionRecorderLogMemberValues = interactionRecorderLogMemberValues;
         IndependentPlantingEnabled = independentPlantingEnabled;
+        IndependentFollowerInteractionsEnabled = independentFollowerInteractionsEnabled;
         CameraEnabled = cameraEnabled;
         CameraMaximumDistance = cameraMaximumDistance;
         CameraSeparationDeadZone = cameraSeparationDeadZone;
@@ -59,6 +61,7 @@ internal sealed class PluginConfig
     internal ConfigEntry<int> InteractionRecorderMaximumObjects { get; }
     internal ConfigEntry<bool> InteractionRecorderLogMemberValues { get; }
     internal ConfigEntry<bool> IndependentPlantingEnabled { get; }
+    internal ConfigEntry<bool> IndependentFollowerInteractionsEnabled { get; }
     internal ConfigEntry<bool> CameraEnabled { get; }
     internal ConfigEntry<float> CameraMaximumDistance { get; }
     internal ConfigEntry<float> CameraSeparationDeadZone { get; }
@@ -82,6 +85,7 @@ internal sealed class PluginConfig
             config.Bind("Interaction Recorder", "MaximumObjects", 120, "Quantidade máxima de componentes focais acompanhados; alvos menos relevantes podem ser substituídos dinamicamente."),
             config.Bind("Interaction Recorder", "LogMemberValues", true, "Registra somente campos relevantes em cache; propriedades não são executadas pelo gravador."),
             config.Bind("Independent Planting", "Enabled", false, "Mantém os seletores de sementes e fertilizante independentes por jogador. Limitação conhecida: pode ocorrer uma breve pausa ao confirmar a escolha."),
+            config.Bind("Independent Follower Interactions", "Enabled", false, "Torna interações rotineiras com seguidores locais ao iniciador. Primeiro milestone experimental: adultos normais, comandos de trabalho, bênção, intimidação e leitura de pensamentos."),
             config.Bind("Base Camera", "Enabled", false, "Ativa o zoom dinâmico somente na base e com pelo menos dois jogadores ativos."),
             config.Bind("Base Camera", "MaximumDistance", 26.5f, "Teto absoluto do afastamento dinâmico. O valor original observado é 13."),
             config.Bind("Base Camera", "SeparationDeadZone", 6.0f, "Separação entre os jogadores que ainda preserva o enquadramento próximo original."),
