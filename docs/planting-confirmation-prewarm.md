@@ -1,4 +1,4 @@
-# Planting confirmation prewarm — 0.5.4
+# Planting confirmation prewarm — 0.5.4 and fast hide — 0.5.5
 
 ## Evidência anterior
 
@@ -30,7 +30,7 @@ if (resourceCustomTargetPrefab == null)
 ObjectPool.Spawn(resourceCustomTargetPrefab, parent)
 ```
 
-## Mitigação 0.5.4
+## Prewarm 0.5.4
 
 `PlantingResourcePrewarmController`:
 
@@ -40,8 +40,6 @@ ObjectPool.Spawn(resourceCustomTargetPrefab, parent)
 4. grava o prefab no mesmo campo estático usado pelo jogo;
 5. chama `ResourceCustomTarget.CreatePool(2)`;
 6. preserva integralmente o callback original.
-
-## Resultado medido da 0.5.4
 
 O prewarm foi bem-sucedido:
 
@@ -70,7 +68,7 @@ UIMenuBase.Hide fertiliser=558.120 ms
 
 Inventário, áudio, recurso e atualização visual somaram poucos milissegundos. O vídeo também posiciona a pausa no momento em que o seletor desaparece.
 
-## Mitigação 0.5.5
+## Fast hide 0.5.5
 
 `IndependentPlantingFastHideController` altera somente o argumento existente de `UIMenuBase.Hide(bool)`:
 
@@ -78,13 +76,14 @@ Inventário, áudio, recurso e atualização visual somaram poucos milissegundos
 - quando qualquer um deles chama `Hide(false)`, o argumento passa para `true`;
 - o método original continua executando callbacks, restauração de estado e destruição;
 - somente a animação DOTween de saída é ignorada;
+- a elegibilidade é removida no fechamento ou destruição;
 - menus não relacionados e sessões que nunca tiveram dois owners mantêm o comportamento original.
 
 Logs esperados:
 
 ```text
 [BF-PLANT-HIDE] STARTED mode=immediate-for-two-owner-session
-[BF-PLANT-HIDE] FORCE_IMMEDIATE ...
+[BF-PLANT-HIDE] FORCE_IMMEDIATE ... reason=selector-belonged-to-two-owner-session
 ```
 
 O profiler permanece ativo para comparar diretamente a nova duração de `UIMenuBase.Hide` com os valores anteriores.
