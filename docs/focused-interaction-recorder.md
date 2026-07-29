@@ -6,12 +6,13 @@ Capturar somente os estados necessários para diagnosticar plantio simultâneo, 
 
 ## Coletores separados
 
-O Base Freedom possui dois coletores independentes:
+O Base Freedom possui três mecanismos diagnósticos relacionados:
 
 1. `Runtime Diagnostics`: snapshots gerais de cena, câmeras, jogadores, COTLMP e Rewired.
-2. `Interaction Recorder`: estados focais de plantio, seguidores, conversas, menus e câmera na base.
+2. `Interaction Recorder`: snapshots focais de plantio, seguidores, conversas, menus e câmera na base.
+3. `Targeted Method Tracer`: entradas e saídas de métodos exatos identificados pelo Game Knowledge Pack.
 
-Ambos ficam desativados por padrão. O diagnóstico geral pode causar pequenas pausas periódicas porque inspeciona objetos Unity na thread principal. Ele deve permanecer desligado fora de sessões técnicas controladas.
+Todos ficam desativados por padrão. O `Targeted Method Tracer` é ativado junto com o `Interaction Recorder` e não altera argumentos, retornos ou campos do jogo.
 
 ## Configuração segura padrão
 
@@ -25,7 +26,23 @@ Ambos ficam desativados por padrão. O diagnóstico geral pode causar pequenas p
   -Enabled $false
 ```
 
-## Habilitar somente o gravador focal
+## Análise estática antes do jogo
+
+Antes de uma nova sessão, gerar o pacote seletivo das fontes já decompiladas:
+
+```powershell
+.\tools\export-focused-decompiled-sources.ps1
+```
+
+Arquivo local:
+
+```text
+diagnostics-local\focused-decompiled-review.zip
+```
+
+O ZIP contém somente as classes-alvo e um manifesto SHA-256. Ele é material local ignorado pelo Git e não deve ser versionado.
+
+## Habilitar somente a sessão focal
 
 Com o jogo fechado:
 
@@ -41,17 +58,17 @@ Com o jogo fechado:
 
 ## Sessão reproduzível
 
-Na mesma execução:
+A sessão deve ser executada somente quando a implementação da PR atingir um checkpoint funcional:
 
-1. Confirmar que o FPS e o frame pacing estão normais.
+1. Confirmar FPS e frame pacing normais.
 2. Entrar na base com dois jogadores.
 3. Abrir o seletor de sementes com o jogador 1.
-4. Enquanto ele estiver aberto, tentar abrir o plantio com o jogador 2.
+4. Tentar abrir o plantio com o jogador 2 sem fechar o primeiro.
 5. Confirmar e cancelar seleções com ambos.
 6. Falar com um seguidor.
 7. Executar bênção.
 8. Executar leitura de pensamentos.
-9. Durante o diálogo, tentar movimentar e interagir com o segundo jogador.
+9. Durante o diálogo, movimentar e interagir com o segundo jogador.
 10. Fechar o jogo normalmente.
 
 ## Exportação
@@ -67,6 +84,14 @@ Arquivo gerado:
 diagnostics-local\interaction-session-latest.txt
 ```
 
+O exportador localiza automaticamente a versão mais recente do Base Freedom e inclui:
+
+- `[BF-INTERACT]`;
+- `[BF-METHOD]`;
+- `[BF-CAMERA]`;
+- erros e avisos da sessão;
+- seções atuais de configuração dos dois coletores.
+
 ## Encerramento obrigatório
 
 Após exportar:
@@ -77,12 +102,22 @@ Após exportar:
   -Enabled $false
 ```
 
-## Sinais esperados no log 0.4.3
+## Sinais esperados no log 0.4.4
+
+### Snapshots focais
 
 - `TARGET_SET`: quantidade selecionada por categoria;
 - `TARGET_TYPE`: tipos efetivamente monitorados;
-- `TARGET_ADDED` e `TARGET_EVICTED`: renovação dinâmica do conjunto focal;
-- `OBJECT_CHANGED`: mudança observada em um componente focal;
-- `CAPTURE`: resumo do lote de inspeção.
+- `TARGET_ADDED` e `TARGET_EVICTED`: renovação dinâmica;
+- `OBJECT_CHANGED`: mudança observada;
+- `CAPTURE`: resumo do lote.
 
-O conjunto focal reserva capacidade para plantio, seguidores, conversas/menus e câmera. Interações genéricas não devem ocupar as vagas prioritárias.
+### Métodos exatos
+
+- `PATCHED`: método localizado e instrumentado;
+- `STARTED`: total de métodos instrumentados;
+- `ENTER`: entrada, instância, argumentos seguros e estado anterior;
+- `EXIT`: estado posterior e duração;
+- `TYPE_MISSING`, `METHOD_MISSING` ou `PATCH_FAILED`: incompatibilidade explícita com a versão do jogo.
+
+Os métodos rastreados incluem `FarmPlot`, `Interaction_SiloSeeder`, `PlayerFarming`, `interaction_FollowerInteraction`, `CameraFollowTarget`, `MMUIDialogWindow` e componentes radiais. A seleção foi derivada do Game Knowledge Pack, não de heurísticas amplas.
