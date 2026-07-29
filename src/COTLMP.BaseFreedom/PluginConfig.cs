@@ -12,6 +12,11 @@ internal sealed class PluginConfig
         ConfigEntry<bool> logAllCamerasEverySnapshot,
         ConfigEntry<bool> logGenericPlayerCandidates,
         ConfigEntry<bool> logFocusedRuntimeState,
+        ConfigEntry<bool> interactionRecorderEnabled,
+        ConfigEntry<float> interactionRecorderIntervalSeconds,
+        ConfigEntry<string> interactionRecorderKeywords,
+        ConfigEntry<int> interactionRecorderMaximumObjects,
+        ConfigEntry<bool> interactionRecorderLogMemberValues,
         ConfigEntry<bool> cameraEnabled,
         ConfigEntry<float> cameraMaximumDistance,
         ConfigEntry<float> cameraSeparationDeadZone,
@@ -26,6 +31,11 @@ internal sealed class PluginConfig
         LogAllCamerasEverySnapshot = logAllCamerasEverySnapshot;
         LogGenericPlayerCandidates = logGenericPlayerCandidates;
         LogFocusedRuntimeState = logFocusedRuntimeState;
+        InteractionRecorderEnabled = interactionRecorderEnabled;
+        InteractionRecorderIntervalSeconds = interactionRecorderIntervalSeconds;
+        InteractionRecorderKeywords = interactionRecorderKeywords;
+        InteractionRecorderMaximumObjects = interactionRecorderMaximumObjects;
+        InteractionRecorderLogMemberValues = interactionRecorderLogMemberValues;
         CameraEnabled = cameraEnabled;
         CameraMaximumDistance = cameraMaximumDistance;
         CameraSeparationDeadZone = cameraSeparationDeadZone;
@@ -41,6 +51,11 @@ internal sealed class PluginConfig
     internal ConfigEntry<bool> LogAllCamerasEverySnapshot { get; }
     internal ConfigEntry<bool> LogGenericPlayerCandidates { get; }
     internal ConfigEntry<bool> LogFocusedRuntimeState { get; }
+    internal ConfigEntry<bool> InteractionRecorderEnabled { get; }
+    internal ConfigEntry<float> InteractionRecorderIntervalSeconds { get; }
+    internal ConfigEntry<string> InteractionRecorderKeywords { get; }
+    internal ConfigEntry<int> InteractionRecorderMaximumObjects { get; }
+    internal ConfigEntry<bool> InteractionRecorderLogMemberValues { get; }
     internal ConfigEntry<bool> CameraEnabled { get; }
     internal ConfigEntry<float> CameraMaximumDistance { get; }
     internal ConfigEntry<float> CameraSeparationDeadZone { get; }
@@ -58,6 +73,11 @@ internal sealed class PluginConfig
             config.Bind("Diagnostics", "LogAllCamerasEverySnapshot", false, "Registra todas as câmeras em todos os snapshots. Por padrão, o inventário completo ocorre apenas uma vez por cena."),
             config.Bind("Diagnostics", "LogGenericPlayerCandidates", false, "Registra a busca heurística ampla por objetos relacionados a jogadores. Pode gerar milhares de linhas."),
             config.Bind("Diagnostics", "LogFocusedRuntimeState", true, "Registra jogadores reais, câmera principal, slots COTLMP e atribuições Rewired."),
+            config.Bind("Interaction Recorder", "Enabled", false, "Ativa o gravador não mutante de transições de plantio, seguidores, diálogo, câmera e UI na base."),
+            config.Bind("Interaction Recorder", "IntervalSeconds", 0.25f, "Intervalo entre inspeções de objetos relevantes. Use somente durante sessões de diagnóstico."),
+            config.Bind("Interaction Recorder", "Keywords", "seed,plant,farm,follower,interaction,dialog,conversation,menu,camera,zoom,bless,thought,mind", "Termos usados para localizar tipos, objetos e caminhos relevantes."),
+            config.Bind("Interaction Recorder", "MaximumObjects", 250, "Quantidade máxima de objetos relevantes acompanhados por ciclo."),
+            config.Bind("Interaction Recorder", "LogMemberValues", true, "Registra campos e propriedades simples relacionados a jogador, proprietário, menu, câmera e estado."),
             config.Bind("Base Camera", "Enabled", false, "Ativa o zoom dinâmico somente na base e com pelo menos dois jogadores ativos."),
             config.Bind("Base Camera", "MaximumDistance", 26.5f, "Teto absoluto do afastamento dinâmico. O valor original observado é 13."),
             config.Bind("Base Camera", "SeparationDeadZone", 6.0f, "Separação entre os jogadores que ainda preserva o enquadramento próximo original."),
