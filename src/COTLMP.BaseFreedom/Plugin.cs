@@ -14,7 +14,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "com.kauay.cotlmp.basefreedom";
     public const string PluginName = "COTLMP Base Freedom";
-    public const string PluginVersion = "0.7.0";
+    public const string PluginVersion = "0.7.1";
 
     internal static ManualLogSource Log { get; private set; } = null!;
     internal static PluginConfig Settings { get; private set; } = null!;
@@ -60,6 +60,8 @@ public sealed class Plugin : BaseUnityPlugin
 
         if (Settings.IndependentFollowerInteractionsEnabled.Value)
         {
+            FollowerRoutineScopeConfigurator.Configure(Log);
+
             _independentFollowerInteractionController = new IndependentFollowerInteractionController(
                 _harmony,
                 Log,
