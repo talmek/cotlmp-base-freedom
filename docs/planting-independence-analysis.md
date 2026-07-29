@@ -7,11 +7,19 @@ This document records the static findings used to design independent seed-select
 Sources reviewed locally and kept outside Git:
 
 - `Interaction.cs`;
+- `Interactor.cs`;
 - `FarmPlot.cs`;
 - `PlayerFarming.cs`;
 - `Interaction_SiloSeeder.cs`;
 - `Interaction_StructureMenu.cs`;
 - `CropController.cs`;
+- `UIItemSelectorOverlayController.cs`;
+- `UIManager.cs`;
+- `UIMenuBase.cs`;
+- `UISubmenuBase.cs`;
+- `ItemSelector.cs`;
+- `StateMachine.cs`;
+- `CoopManager.cs`;
 - the sanitized Game Knowledge Pack.
 
 No decompiled source is included in this repository.
@@ -29,7 +37,7 @@ When an empty farm plot is interacted with:
 5. Selection and hidden callbacks capture the initiating player, state and returned selector instance.
 6. The hidden callback restores control only when `UIItemSelectorOverlayController.CanRegainControl(playerFarming)` permits it.
 
-This proves that `FarmPlot` passes a player-specific owner into the menu API. The cross-player replacement therefore occurs below the farm plot, inside the UI manager/menu lifecycle or a shared active-menu registry.
+This proves that `FarmPlot` passes a player-specific owner into the menu API. The cross-player replacement occurs below the farm plot.
 
 ### Seeder silo
 
@@ -43,7 +51,70 @@ This proves that `FarmPlot` passes a player-specific owner into the menu API. Th
 
 The same item-selector implementation is therefore shared by farm plots and seed storage.
 
-## Shared-state risks already confirmed
+## Root cause confirmed from expanded source
+
+### New selector creation is not cached
+
+Every `UIManager.ShowItemSelector` overload creates a new `UIItemSelectorOverlayController` from `ItemSelectorOverlayTemplate`, calls its matching `Show` overload and returns the new instance.
+
+The conflict is not caused by `UIManager` reusing one cached selector.
+
+### `Awake` globally closes existing selectors
+
+`UIItemSelectorOverlayController.Awake` performs this sequence:
+
+1. executes the base menu initialization;
+2. captures the current location;
+3. initializes its canvas group;
+4. calls `CloseAllOverLays()` whenever `SelectorOverlays` is non-empty;
+5. adds the new instance to `SelectorOverlays`.
+
+This is the direct reason that opening the second player's selector hides the first player's selector before the new instance receives its `playerFarming` owner.
+
+The safe interception point is therefore the `UIManager.ShowItemSelector` call scope combined with `UIItemSelectorOverlayController.CloseAllOverLays`, not a rewrite of `FarmPlot.OnInteract`.
+
+### Same-player replacement still must be preserved
+
+Suppressing the global close unconditionally would allow one player to create duplicate selectors. The independent flow must:
+
+- suppress `CloseAllOverLays` only while a planting/fertiliser selector is being instantiated;
+- keep one active selector per owner;
+- explicitly hide an older selector belonging to the same owner;
+- leave explicit global close calls and unrelated selector contexts unchanged.
+
+### Item selector is outside `UIMenuBase.ActiveMenus`
+
+`UIItemSelectorOverlayController` overrides `_addToActiveMenus` with `false`. Its replacement is therefore not caused by `UIMenuBase.ActiveMenus`, `CurrentMenu` or the normal active-menu stack.
+
+### Selector buttons already receive the initiating player
+
+During `OnShowStarted`, each generated inventory button receives the selector's `playerFarming`. Mouse prevention also uses that player's Rewired controller set. This existing ownership must be preserved rather than replaced.
+
+### Hide lifecycle writes states for all players
+
+`UIItemSelectorOverlayController.OnHideStarted` iterates every `PlayerFarming`. When a selector closes, it can move another player's state from `InActive` to `Idle` even while that other player still owns an active selector.
+
+The patch must preserve the original owner restoration while snapshotting and restoring the states of other players that still have active selectors.
+
+### Selector positioning assumes a single overlay
+
+`UpdateSelectorLocations` iterates `SelectorOverlays`, but writes the current instance's `_itemSelectorRectTransform` for every owner encountered. With multiple overlays, each instance can end the loop positioned over the last selector owner.
+
+The narrow compatibility fix is to execute the original method with a temporary view containing only the current registered selector, then restore the shared list immediately.
+
+### Global navigation remains the final unresolved layer
+
+The expanded source confirms per-button `PlayerFarming` ownership, but `UIMenuBase` still activates navigation through the singleton `UINavigatorNew`. Independent simultaneous input cannot be considered complete until the following bodies are reviewed:
+
+- `UINavigatorNew`;
+- `MMButton`;
+- `GenericInventoryItem`;
+- `InputManager` UI helpers;
+- related selectable interfaces.
+
+The focused export script now requests these files. This review does not require opening the game.
+
+## Shared-state risks
 
 ### Interaction-level player field
 
@@ -55,74 +126,34 @@ The same item-selector implementation is therefore shared by farm plots and seed
 - `SwitchMainPlayerOnInteract`;
 - `IndicatorPlayerFarmings`.
 
-The distinction between a list of highlighted players and one active `_playerFarming` is important. A patch must not assume that enabling multiple interactors alone creates independent ownership.
+The distinction between a list of highlighted players and one active `_playerFarming` is important. Enabling multiple interactors alone does not create independent menu ownership.
 
 ### Global main player
 
 The common interaction implementation calls `PlayerFarming.SetMainPlayer(state)` when `SwitchMainPlayerOnInteract` is enabled. `SetMainPlayer` replaces the static `PlayerFarming.Instance` and refreshes the player list.
 
-This global promotion can affect any UI routine that reads `PlayerFarming.Instance` instead of the owner passed into `ShowItemSelector`.
+The independent selector controller therefore records the owner supplied to `ShowItemSelector` and does not infer ownership later from `PlayerFarming.Instance`.
 
 ### Global all-player state helpers
 
-`PlayerFarming.SetStateForAllPlayers` writes the requested state to every player except an optional exclusion. It is used by common interaction/hold paths and must not be invoked by the independent planting patch.
+`PlayerFarming.SetStateForAllPlayers` writes the requested state to every player except an optional exclusion. It is not used by the independent planting implementation.
 
-### Shared menu registries
+## Implementation in version 0.5.0
 
-The Game Knowledge Pack confirms that `UIItemSelectorOverlayController` contains:
+`IndependentPlantingController` currently implements the deterministic lifecycle fixes behind a disabled-by-default configuration:
 
-- a public `playerFarming` owner field;
-- a static `SelectorOverlays` collection;
-- `CloseAllOverLays`;
-- `CanRegainControl`;
-- `Show` overloads;
-- hide/show lifecycle methods;
-- cancel and item-selection handlers.
+- detects planting and fertiliser contexts at `UIManager.ShowItemSelector`;
+- suppresses the implicit `CloseAllOverLays` call only during selector construction;
+- registers selectors by their real initiating `PlayerFarming`;
+- replaces only an older selector owned by the same player;
+- preserves the original inventory, selection and planting callbacks;
+- restores other active owners' state after one selector begins hiding;
+- isolates selector positioning per registered instance;
+- clears registrations on destroy and stale Unity objects;
+- falls back to original behavior when types, fields or ownership cannot be resolved.
 
-`UIManager` exposes one item-selector template and generic active-menu helpers. Source bodies are required to determine whether a new selector:
+No source body from the game is copied into the plugin.
 
-- reuses one cached instance;
-- closes every selector in `SelectorOverlays`;
-- replaces `CurrentMenu`;
-- or is closed by the base `UIMenuBase` active-menu policy.
+## Remaining implementation constraint
 
-## Implementation constraints
-
-The first functional patch must satisfy all of the following:
-
-1. Preserve one selector instance per initiating player.
-2. Route input through each selector's `playerFarming`/Rewired owner.
-3. Prevent one player's show/hide lifecycle from firing another player's callbacks.
-4. Restore only the state of the player whose selector closed.
-5. Avoid changing inventory semantics or planting callbacks.
-6. Preserve current single-player behavior.
-7. Avoid altering follower interactions in the planting PR.
-8. Remain disabled by default until local validation.
-
-## Patch strategy under evaluation
-
-The preferred strategy, subject to the expanded source review, is:
-
-- intercept item-selector creation rather than rewriting `FarmPlot.OnInteract`;
-- keep the game's original selector population, selection and hide callbacks;
-- replace only global close/cache/active-menu behavior for planting contexts;
-- maintain a weak registry keyed by initiating `PlayerFarming`;
-- clean registry entries on hide, destroy, scene transition and player removal;
-- permit the original behavior whenever multiplayer ownership cannot be resolved.
-
-This is deliberately narrower than cloning the entire planting routine.
-
-## Required expanded source review
-
-The second focused export must include:
-
-- `UIItemSelectorOverlayController.cs`;
-- `UIManager.cs`;
-- `UIMenuBase.cs`;
-- `UISubmenuBase.cs`;
-- `ItemSelector.cs`;
-- `Interactor.cs`;
-- `StateMachine.cs`;
-- `CoopManager.cs`.
-
-Once those bodies are reviewed, the branch can implement the exact interception point without another gameplay diagnostic session.
+Before enabling the feature for a game test, the branch must complete player-specific navigation and cancellation routing. The next static export is limited to navigation/input classes and does not require a gameplay session.
