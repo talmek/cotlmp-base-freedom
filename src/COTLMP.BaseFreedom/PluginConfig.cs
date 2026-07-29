@@ -38,7 +38,7 @@ internal sealed class PluginConfig
         return new PluginConfig(
             config.Bind("Diagnostics", "Enabled", true, "Ativa logs de diagnóstico do plugin."),
             config.Bind("Diagnostics", "SnapshotIntervalSeconds", 5.0f, "Intervalo entre snapshots de cena, câmera e candidatos a jogador."),
-            config.Bind("Diagnostics", "MaximumSnapshotsPerScene", 12, "Limite de snapshots automáticos por cena para evitar excesso de log."),
+            config.Bind("Diagnostics", "MaximumSnapshotsPerScene", 36, "Limite de snapshots automáticos por cena para evitar excesso de log."),
             config.Bind("Diagnostics", "LogTypeInventory", true, "Registra uma vez os tipos relacionados a câmera e jogadores encontrados nas assemblies do jogo e dos mods."),
             config.Bind("Base Camera", "Enabled", false, "Ativa a câmera dinâmica. Permanece desligada até a primeira implementação validada."),
             config.Bind("Base Camera", "MinimumZoom", 1.0f, "Zoom mínimo permitido."),
