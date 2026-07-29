@@ -14,7 +14,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "com.kauay.cotlmp.basefreedom";
     public const string PluginName = "COTLMP Base Freedom";
-    public const string PluginVersion = "0.7.1";
+    public const string PluginVersion = "0.8.0";
 
     internal static ManualLogSource Log { get; private set; } = null!;
     internal static PluginConfig Settings { get; private set; } = null!;
@@ -26,6 +26,7 @@ public sealed class Plugin : BaseUnityPlugin
     private IndependentPlantingController? _independentPlantingController;
     private IndependentPlantingNavigationControllerV2? _independentPlantingNavigationController;
     private IndependentPlantingLayoutController? _independentPlantingLayoutController;
+    private FollowerInteractionRuntimeController? _followerInteractionRuntimeController;
     private IndependentFollowerInteractionController? _independentFollowerInteractionController;
     private BaseCameraZoomController? _baseCameraZoomController;
 
@@ -61,6 +62,11 @@ public sealed class Plugin : BaseUnityPlugin
         if (Settings.IndependentFollowerInteractionsEnabled.Value)
         {
             FollowerRoutineScopeConfigurator.Configure(Log);
+
+            _followerInteractionRuntimeController = new FollowerInteractionRuntimeController(
+                _harmony,
+                Log);
+            _followerInteractionRuntimeController.Start();
 
             _independentFollowerInteractionController = new IndependentFollowerInteractionController(
                 _harmony,
@@ -110,6 +116,9 @@ public sealed class Plugin : BaseUnityPlugin
 
             _independentFollowerInteractionController?.Dispose();
             _independentFollowerInteractionController = null;
+
+            _followerInteractionRuntimeController?.Dispose();
+            _followerInteractionRuntimeController = null;
 
             _independentPlantingLayoutController?.Dispose();
             _independentPlantingLayoutController = null;
