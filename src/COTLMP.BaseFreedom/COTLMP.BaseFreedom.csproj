@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>COTLMP.BaseFreedom</AssemblyName>
+    <RootNamespace>COTLMP.BaseFreedom</RootNamespace>
+    <Version>0.1.0</Version>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <GameReferencesDir>$(MSBuildThisFileDirectory)..\..\references-local\Managed</GameReferencesDir>
+    <BepInExReferencesDir>$(MSBuildThisFileDirectory)..\..\references-local\BepInEx\core</BepInExReferencesDir>
+    <COTLMPReferencesDir>$(MSBuildThisFileDirectory)..\..\references-local\COTLMP</COTLMPReferencesDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="BepInEx.Core">
+      <HintPath>$(BepInExReferencesDir)\BepInEx.Core.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="BepInEx.Unity.Mono">
+      <HintPath>$(BepInExReferencesDir)\BepInEx.Unity.Mono.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="0Harmony">
+      <HintPath>$(BepInExReferencesDir)\0Harmony.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.CoreModule">
+      <HintPath>$(GameReferencesDir)\UnityEngine.CoreModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <Target Name="ValidateLocalReferences" BeforeTargets="ResolveReferences">
+    <Error Condition="!Exists('$(BepInExReferencesDir)\BepInEx.Core.dll')" Text="BepInEx.Core.dll não encontrada. Execute tools/setup-references.ps1." />
+    <Error Condition="!Exists('$(BepInExReferencesDir)\BepInEx.Unity.Mono.dll')" Text="BepInEx.Unity.Mono.dll não encontrada. Execute tools/setup-references.ps1." />
+    <Error Condition="!Exists('$(BepInExReferencesDir)\0Harmony.dll')" Text="0Harmony.dll não encontrada. Execute tools/setup-references.ps1." />
+    <Error Condition="!Exists('$(GameReferencesDir)\UnityEngine.CoreModule.dll')" Text="UnityEngine.CoreModule.dll não encontrada. Execute tools/setup-references.ps1." />
+  </Target>
+</Project>
