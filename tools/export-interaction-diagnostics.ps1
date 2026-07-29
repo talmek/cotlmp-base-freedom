@@ -47,7 +47,7 @@ else {
 }
 
 $relevantLines = @($sessionLines | Where-Object {
-    $_ -match '\[BF-INTERACT\]|\[BF-METHOD\]|\[BF-CAMERA\]|\[BF-INPUT\]|\[BF-PLANT\]|\[BF-PLANT-NAV\]|\[BF-PLANT-LAYOUT\]|\[BF-PLANT-PERF\]|\[BF-PLANT-PREWARM\]|COTLMP Base Freedom|Exception|Error|Warning'
+    $_ -match '\[BF-INTERACT\]|\[BF-METHOD\]|\[BF-CAMERA\]|\[BF-INPUT\]|\[BF-PLANT\]|\[BF-PLANT-NAV\]|\[BF-PLANT-LAYOUT\]|\[BF-PLANT-PERF\]|\[BF-PLANT-PREWARM\]|\[BF-PLANT-HIDE\]|COTLMP Base Freedom|Exception|Error|Warning'
 })
 
 function Read-ConfigSection {
