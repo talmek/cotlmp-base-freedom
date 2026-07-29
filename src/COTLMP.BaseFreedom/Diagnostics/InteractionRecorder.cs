@@ -52,7 +52,7 @@ internal sealed class InteractionRecorder : IDisposable
 
     private static readonly string[] ConversationTerms =
     {
-        "dialog", "dialogue", "conversation", "speech", "choice", "radial", "interactionmenu",
+        "dialog", "dialogue", "conversation", "speech", "choice", "radial", "menu",
         "followercommand", "commandmenu"
     };
 
@@ -204,15 +204,13 @@ internal sealed class InteractionRecorder : IDisposable
             }
 
             candidates.Sort(CompareCandidates);
-
-            int selectedCount = Math.Min(maximumObjects, candidates.Count);
+            List<Candidate> selected = SelectBalancedCandidates(candidates, maximumObjects);
             var selectedIds = new HashSet<int>();
-            var selectedOrder = new List<int>(selectedCount);
+            var selectedOrder = new List<int>(selected.Count);
             var categoryCounts = new Dictionary<TargetCategory, int>();
 
-            for (int index = 0; index < selectedCount; index++)
+            foreach (Candidate candidate in selected)
             {
-                Candidate candidate = candidates[index];
                 selectedIds.Add(candidate.InstanceId);
                 selectedOrder.Add(candidate.InstanceId);
 
@@ -227,9 +225,8 @@ internal sealed class InteractionRecorder : IDisposable
             int evicted = EvictUnselectedTargets(selectedIds);
             int added = 0;
 
-            for (int index = 0; index < selectedCount; index++)
+            foreach (Candidate candidate in selected)
             {
-                Candidate candidate = candidates[index];
                 if (_tracked.ContainsKey(candidate.InstanceId))
                 {
                     continue;
@@ -283,6 +280,66 @@ internal sealed class InteractionRecorder : IDisposable
         {
             _log.LogWarning($"[BF-INTERACT] Falha na renovação dos alvos focais: {exception.Message}");
         }
+    }
+
+    private static List<Candidate> SelectBalancedCandidates(List<Candidate> candidates, int maximumObjects)
+    {
+        var selected = new List<Candidate>(Math.Min(maximumObjects, candidates.Count));
+        var selectedIds = new HashSet<int>();
+
+        AddCategoryCandidates(candidates, selected, selectedIds, TargetCategory.Farming, CalculateQuota(maximumObjects, 30), maximumObjects);
+        AddCategoryCandidates(candidates, selected, selectedIds, TargetCategory.Follower, CalculateQuota(maximumObjects, 30), maximumObjects);
+        AddCategoryCandidates(candidates, selected, selectedIds, TargetCategory.Conversation, CalculateQuota(maximumObjects, 25), maximumObjects);
+        AddCategoryCandidates(candidates, selected, selectedIds, TargetCategory.Camera, CalculateQuota(maximumObjects, 10), maximumObjects);
+        AddCategoryCandidates(candidates, selected, selectedIds, TargetCategory.Extra, CalculateQuota(maximumObjects, 5), maximumObjects);
+
+        foreach (Candidate candidate in candidates)
+        {
+            if (selected.Count >= maximumObjects)
+            {
+                break;
+            }
+
+            if (selectedIds.Add(candidate.InstanceId))
+            {
+                selected.Add(candidate);
+            }
+        }
+
+        selected.Sort(CompareCandidates);
+        return selected;
+    }
+
+    private static void AddCategoryCandidates(
+        IReadOnlyCollection<Candidate> candidates,
+        ICollection<Candidate> selected,
+        ISet<int> selectedIds,
+        TargetCategory category,
+        int quota,
+        int maximumObjects)
+    {
+        int added = 0;
+
+        foreach (Candidate candidate in candidates)
+        {
+            if (selected.Count >= maximumObjects || added >= quota)
+            {
+                break;
+            }
+
+            if (candidate.Category != category || !selectedIds.Add(candidate.InstanceId))
+            {
+                continue;
+            }
+
+            selected.Add(candidate);
+            added++;
+        }
+    }
+
+    private static int CalculateQuota(int maximumObjects, int percentage)
+    {
+        return Math.Max(1, maximumObjects * percentage / 100);
     }
 
     private int EvictUnselectedTargets(HashSet<int> selectedIds)
