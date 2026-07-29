@@ -47,7 +47,7 @@ else {
 }
 
 $relevantLines = @($sessionLines | Where-Object {
-    $_ -match '\[BF-INTERACT\]|\[BF-METHOD\]|\[BF-CAMERA\]|\[BF-INPUT\]|COTLMP Base Freedom|Exception|Error|Warning'
+    $_ -match '\[BF-INTERACT\]|\[BF-METHOD\]|\[BF-CAMERA\]|\[BF-INPUT\]|\[BF-PLANT\]|\[BF-PLANT-NAV\]|COTLMP Base Freedom|Exception|Error|Warning'
 })
 
 function Read-ConfigSection {
@@ -83,6 +83,7 @@ function Read-ConfigSection {
 
 $diagnosticsConfigSection = Read-ConfigSection -SectionName 'Diagnostics'
 $interactionConfigSection = Read-ConfigSection -SectionName 'Interaction Recorder'
+$plantingConfigSection = Read-ConfigSection -SectionName 'Independent Planting'
 
 $pluginDlls = @()
 if (Test-Path -LiteralPath $pluginsPath) {
@@ -112,6 +113,9 @@ $content = @(
     '',
     'Interaction Recorder config:',
     $(if ($interactionConfigSection.Count -gt 0) { $interactionConfigSection } else { '<section not found>' }),
+    '',
+    'Independent Planting config:',
+    $(if ($plantingConfigSection.Count -gt 0) { $plantingConfigSection } else { '<section not found>' }),
     '',
     'Relevant session log lines:',
     $relevantLines
