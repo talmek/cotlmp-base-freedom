@@ -1,84 +1,94 @@
 # Focused interaction diagnostic findings — 0.4.3
 
-## Session scope
+## Session status
 
-The session was executed with:
+The focused session was executed with:
 
 - Base Freedom `0.4.3`;
 - `Runtime Diagnostics` disabled;
 - `Interaction Recorder` enabled;
-- interval of 0.5 second;
-- target limit of 120 components;
-- planting overlap and follower interactions exercised in one base session.
+- stable FPS;
+- no Base Freedom exception;
+- dynamic base camera still functional.
 
 Raw logs remain local and must not be committed.
 
 ## Recorder validation
 
-The focused recorder behaved within its configured budget:
+The recorder stayed within its configured budget:
 
-- 31 target-set refreshes;
 - 120 tracked components;
 - 32 components inspected per capture batch;
-- no Base Freedom exception in the session;
-- no `BF-DIAG` snapshot was produced;
-- dynamic target replacement occurred while menus and runtime objects were created.
-
-The stable target distribution was approximately:
-
-- 26 farming components;
-- 52 follower components;
-- 30 conversation/menu components;
-- 12 camera components.
+- no `BF-DIAG` snapshot;
+- dynamic target replacement while menus and runtime objects were created.
 
 ## Planting evidence
 
-The recorder captured the relevant runtime types:
+The session captured `PlayerFarming`, `FarmPlot`, `CropController`, `Interaction_SiloSeeder` and seed-related interactions.
 
-- `PlayerFarming`;
-- `FarmPlot`;
-- `CropController`;
-- `Interaction_SiloSeeder`;
-- `Interaction_SeedShop`.
+`FarmPlot.IndicatorPlayerFarmings` changed between zero and one during overlapping interaction attempts.
 
-During the overlap test, `FarmPlot.IndicatorPlayerFarmings` repeatedly changed between zero and one. Two farm plots were observed with alternating indicators, including a plot that already contained an active crop controller.
+The Game Knowledge Pack confirms that:
 
-The recorded interaction flags included:
+- `FarmPlot` derives from `Interaction`;
+- `FarmPlot` overrides `OnInteract`, `OnBecomeCurrent` and `OnBecomeNotCurrent`;
+- `Interaction` contains `allowMultipleInteractors`, `InputOnlyFromInteractingPlayer`, `SwitchMainPlayerOnInteract`, `_playerFarming` and `IndicatorPlayerFarmings`;
+- `PlayerFarming` contains per-player `currentInteraction`, `previousInteraction`, `playerID`, `rewiredPlayer`, `interactor` and `InventoryMenu` fields;
+- `PlayerFarming` also exposes global `SetMainPlayer`, `ResetMainPlayer` and `SetStateForAllPlayers` helpers.
 
-- `InputOnlyFromInteractingPlayer = true`;
-- `FreezeCoopPlayersOnHoldToInteract = true`;
-- `Player = null` on the observed `FarmPlot` snapshots.
-
-This confirms that the game exposes per-interacting-player intent, but the object snapshots alone do not reveal which shared menu/controller replaces the other player's selection.
+The source bodies are required to identify the shared transition that closes or replaces the first player's selector.
 
 ## Follower evidence
 
-The generic `Follower` component dominated the change stream because movement positions and internal maintenance timers changed continuously.
+The generic `Follower` behaviour dominated snapshot changes due to movement and maintenance timers.
 
-The actual interaction component, `interaction_FollowerInteraction`, was present as a field reference on each follower but was not selected as an independent focal target. Consequently, the session did not capture its fields such as the interaction wheel instance, activation state and close behavior.
+The relevant component `interaction_FollowerInteraction` appeared as a reference but was not independently observable through the original snapshot-only strategy.
 
-The Game Knowledge Pack confirms relevant declared methods on this class, including:
+The Game Knowledge Pack confirms relevant declared methods:
 
 - `OnEnableInteraction`;
 - `OnDisableInteraction`;
+- `CacheAndSetFollower`;
 - `BlessRoutine`;
-- `IntimidateRoutine`;
 - `OnConversationEnd`;
-- `Close`.
+- `Close` overloads;
+- `HideOtherFollowers`;
+- `ShowOtherFollowers`.
 
 ## Camera evidence
 
-`CameraFollowTarget.IN_CONVERSATION` repeatedly changed between `false` and `true` during follower actions.
+`CameraFollowTarget.IN_CONVERSATION` changed from false to true during follower actions and returned to false afterward.
 
-When conversation mode was active, the camera moved to close-up positions with a Z distance around 3.4 to 5.2. Outside conversation mode, the recorded Z distance was generally around 8.7 to 10.8.
+Conversation mode sharply reduced the observed camera distance. The Game Knowledge Pack confirms the related global members:
 
-This confirms that follower actions enter a global conversation-camera mode rather than preserving the normal shared multiplayer framing.
+- `SetTargetCamera` and `ResetTargetCamera`;
+- `AddTarget`, `RemoveTarget` and `ClearAllTargets`;
+- `IN_CONVERSATION`;
+- `MaxZoomInConversation`;
+- `distance` and `targetDistance`;
+- `TargetCamera` and `targets`;
+- static `Instance`.
 
-## Noise and unrelated shutdown messages
+The close-up is part of a global conversation camera path, not the dynamic base zoom controller.
 
-Most detailed changes came from generic follower movement/timer fields and are not useful for ownership analysis.
+## UI evidence
 
-Three Unity messages about releasing a render texture assigned to `Camera.targetTexture` occurred during shutdown. No evidence in this session attributes them to Base Freedom.
+`MMUIDialogWindow` and radial components were discovered, but snapshot discovery often established their initial state after activation.
+
+Metadata does not expose a direct player-owner field on `MMUIDialogWindow`. Ownership is therefore likely held by its creator, parent controller or captured callback.
+
+## Diagnostic response in 0.4.4
+
+Version `0.4.4` adds `TargetedMethodTracer`, which instruments only methods identified by the Game Knowledge Pack:
+
+- `FarmPlot` interaction and planting lifecycle;
+- `Interaction_SiloSeeder` selector lifecycle;
+- `PlayerFarming` global ownership transitions;
+- `interaction_FollowerInteraction` lifecycle and conversation actions;
+- `CameraFollowTarget` target-camera and target-list mutations;
+- dialog and radial `OnEnable` methods.
+
+The tracer records safe arguments and selected before/after fields without changing arguments, return values or gameplay fields.
 
 ## Required source review
 
@@ -92,6 +102,13 @@ No further gameplay repetition should be requested before reviewing the already 
 - `Interaction_StructureMenu.cs`;
 - `interaction_FollowerInteraction.cs`;
 - `CameraFollowTarget.cs`;
-- the discovered radial/dialog UI classes.
+- the discovered radial and dialog UI classes.
 
-Use `tools/export-focused-decompiled-sources.ps1` to create an ignored ZIP containing only those focused files and a SHA-256 manifest.
+Use `tools/export-focused-decompiled-sources.ps1` to create an ignored ZIP containing only those files and a SHA-256 manifest.
+
+## Functional sequence
+
+1. Review source bodies outside Git.
+2. Create a dedicated planting-independence PR.
+3. Defer the next game run until that PR reaches a functional checkpoint.
+4. Implement follower ownership and camera behavior in a separate PR.
