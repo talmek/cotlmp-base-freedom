@@ -6,14 +6,20 @@ param(
 
     [bool]$Enabled = $true,
 
-    [ValidateRange(0.1, 10.0)]
-    [double]$MinimumZoom = 1.0,
+    [ValidateRange(13.0, 60.0)]
+    [double]$MaximumDistance = 25.0,
 
-    [ValidateRange(1.0, 10.0)]
-    [double]$MaximumZoom = 2.4,
+    [ValidateRange(0.0, 30.0)]
+    [double]$SeparationDeadZone = 6.0,
 
-    [ValidateRange(0.0, 100.0)]
-    [double]$ZoomMargin = 3.0
+    [ValidateRange(0.0, 2.0)]
+    [double]$ZoomPerUnit = 0.30,
+
+    [ValidateRange(0.1, 50.0)]
+    [double]$ZoomOutSpeed = 8.0,
+
+    [ValidateRange(0.1, 50.0)]
+    [double]$ZoomInSpeed = 10.0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -28,88 +34,95 @@ if ($null -eq $configContent) {
     $configContent = ''
 }
 
-$script:configLines = [System.Collections.Generic.List[string]]::new()
+$lines = [System.Collections.Generic.List[string]]::new()
 if ($configContent.Length -gt 0) {
     foreach ($line in [Regex]::Split($configContent, '\r\n|\n|\r')) {
-        [void]$script:configLines.Add([string]$line)
+        [void]$lines.Add([string]$line)
     }
 }
 
-function Set-ConfigValue {
+function Remove-ConfigSection {
     param(
         [Parameter(Mandatory = $true)]
-        [ValidateNotNullOrEmpty()]
-        [string]$Section,
+        [System.Collections.Generic.List[string]]$Lines,
 
         [Parameter(Mandatory = $true)]
         [ValidateNotNullOrEmpty()]
-        [string]$Key,
-
-        [Parameter(Mandatory = $true)]
-        [AllowEmptyString()]
-        [string]$Value
+        [string]$Section
     )
 
     $sectionHeader = "[$Section]"
-    $sectionStart = -1
-    $sectionEnd = $script:configLines.Count
 
-    for ($index = 0; $index -lt $script:configLines.Count; $index++) {
-        if ($script:configLines[$index].Trim() -eq $sectionHeader) {
-            $sectionStart = $index
-            break
-        }
-    }
+    while ($true) {
+        $sectionStart = -1
+        $sectionEnd = $Lines.Count
 
-    if ($sectionStart -lt 0) {
-        if ($script:configLines.Count -gt 0 -and
-            -not [string]::IsNullOrWhiteSpace($script:configLines[$script:configLines.Count - 1])) {
-            [void]$script:configLines.Add('')
+        for ($index = 0; $index -lt $Lines.Count; $index++) {
+            if ($Lines[$index].Trim() -eq $sectionHeader) {
+                $sectionStart = $index
+                break
+            }
         }
 
-        [void]$script:configLines.Add($sectionHeader)
-        [void]$script:configLines.Add("$Key = $Value")
-        return
-    }
-
-    for ($index = $sectionStart + 1; $index -lt $script:configLines.Count; $index++) {
-        if ($script:configLines[$index].Trim() -match '^\[.+\]$') {
-            $sectionEnd = $index
-            break
-        }
-    }
-
-    $keyPattern = '^\s*' + [Regex]::Escape($Key) + '\s*='
-    for ($index = $sectionStart + 1; $index -lt $sectionEnd; $index++) {
-        if ($script:configLines[$index] -match $keyPattern) {
-            $script:configLines[$index] = "$Key = $Value"
+        if ($sectionStart -lt 0) {
             return
         }
-    }
 
-    $script:configLines.Insert($sectionEnd, "$Key = $Value")
+        for ($index = $sectionStart + 1; $index -lt $Lines.Count; $index++) {
+            if ($Lines[$index].Trim() -match '^\[.+\]$') {
+                $sectionEnd = $index
+                break
+            }
+        }
+
+        $Lines.RemoveRange($sectionStart, $sectionEnd - $sectionStart)
+
+        while ($sectionStart -lt $Lines.Count -and
+               $sectionStart -gt 0 -and
+               [string]::IsNullOrWhiteSpace($Lines[$sectionStart]) -and
+               [string]::IsNullOrWhiteSpace($Lines[$sectionStart - 1])) {
+            $Lines.RemoveAt($sectionStart)
+        }
+    }
 }
 
 $culture = [System.Globalization.CultureInfo]::InvariantCulture
 $enabledValue = $Enabled.ToString().ToLowerInvariant()
-$minimumValue = $MinimumZoom.ToString('0.###', $culture)
-$maximumValue = $MaximumZoom.ToString('0.###', $culture)
-$marginValue = $ZoomMargin.ToString('0.###', $culture)
-
-Set-ConfigValue -Section 'Base Camera' -Key 'Enabled' -Value $enabledValue
-Set-ConfigValue -Section 'Base Camera' -Key 'MinimumZoom' -Value $minimumValue
-Set-ConfigValue -Section 'Base Camera' -Key 'MaximumZoom' -Value $maximumValue
-Set-ConfigValue -Section 'Base Camera' -Key 'ZoomMargin' -Value $marginValue
+$maximumDistanceValue = $MaximumDistance.ToString('0.###', $culture)
+$deadZoneValue = $SeparationDeadZone.ToString('0.###', $culture)
+$zoomPerUnitValue = $ZoomPerUnit.ToString('0.###', $culture)
+$zoomOutSpeedValue = $ZoomOutSpeed.ToString('0.###', $culture)
+$zoomInSpeedValue = $ZoomInSpeed.ToString('0.###', $culture)
 
 $backupPath = "$configPath.bak"
 Copy-Item -LiteralPath $configPath -Destination $backupPath -Force
 
-$utf8WithoutBom = [System.Text.UTF8Encoding]::new($false)
-[System.IO.File]::WriteAllLines($configPath, $script:configLines, $utf8WithoutBom)
+Remove-ConfigSection -Lines $lines -Section 'Base Camera'
 
-Write-Host "Camera prototype configured: $configPath"
+while ($lines.Count -gt 0 -and [string]::IsNullOrWhiteSpace($lines[$lines.Count - 1])) {
+    $lines.RemoveAt($lines.Count - 1)
+}
+
+if ($lines.Count -gt 0) {
+    [void]$lines.Add('')
+}
+
+[void]$lines.Add('[Base Camera]')
+[void]$lines.Add("Enabled = $enabledValue")
+[void]$lines.Add("MaximumDistance = $maximumDistanceValue")
+[void]$lines.Add("SeparationDeadZone = $deadZoneValue")
+[void]$lines.Add("ZoomPerUnit = $zoomPerUnitValue")
+[void]$lines.Add("ZoomOutSpeed = $zoomOutSpeedValue")
+[void]$lines.Add("ZoomInSpeed = $zoomInSpeedValue")
+
+$utf8WithoutBom = [System.Text.UTF8Encoding]::new($false)
+[System.IO.File]::WriteAllLines($configPath, $lines, $utf8WithoutBom)
+
+Write-Host "Dynamic camera configured: $configPath"
 Write-Host "Backup: $backupPath"
 Write-Host "Enabled: $enabledValue"
-Write-Host "MinimumZoom multiplier: $minimumValue"
-Write-Host "MaximumZoom multiplier: $maximumValue"
-Write-Host "ZoomMargin: $marginValue"
+Write-Host "MaximumDistance: $maximumDistanceValue"
+Write-Host "SeparationDeadZone: $deadZoneValue"
+Write-Host "ZoomPerUnit: $zoomPerUnitValue"
+Write-Host "ZoomOutSpeed: $zoomOutSpeedValue"
+Write-Host "ZoomInSpeed: $zoomInSpeedValue"
