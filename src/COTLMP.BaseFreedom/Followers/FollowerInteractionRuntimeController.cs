@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
+using UnityEngine;
 using BepInEx.Logging;
 using HarmonyLib;
 
@@ -13,7 +14,10 @@ internal sealed class FollowerInteractionRuntimeController : IDisposable
 {
     private readonly Harmony _harmony;
     private readonly ManualLogSource _log;
+    private static FollowerInteractionRuntimeController? _active;
+
     private readonly List<MethodBase> _patchedMethods = new();
+    private readonly Dictionary<int, object> _executingInteractions = new();
     private bool _started;
 
     internal FollowerInteractionRuntimeController(Harmony harmony, ManualLogSource log)
@@ -71,16 +75,119 @@ internal sealed class FollowerInteractionRuntimeController : IDisposable
             null,
             null);
 
+        Patch(
+            ResolveFollowerCommandMethod,
+            typeof(FollowerInteractionRuntimeController),
+            nameof(CommandExecutionPrefix),
+            null,
+            null);
+
+        PatchFollowerCloseMethods();
+
+        _active = this;
         _started = _patchedMethods.Count > 0;
         _log.LogInfo(
             $"[BF-FOLLOWER] RUNTIME_SCOPE_STARTED patched={_patchedMethods.Count} " +
-            "cameraWait=local-bypass cameraConversation=shared resetMainPlayer=local-suppression");
+            "cameraWait=local-bypass cameraConversation=shared " +
+            "commandLifetime=until-original-close resetMainPlayer=local-suppression");
+    }
+
+    internal void Tick()
+    {
+        if (!_started || _executingInteractions.Count == 0)
+        {
+            return;
+        }
+
+        foreach (KeyValuePair<int, object> pair in _executingInteractions.ToArray())
+        {
+            if (!FollowerInteractionRuntimeState.TryKeepSessionAlive(pair.Value))
+            {
+                _executingInteractions.Remove(pair.Key);
+            }
+        }
     }
 
     public void Dispose()
     {
+        _executingInteractions.Clear();
         _patchedMethods.Clear();
         _started = false;
+
+        if (ReferenceEquals(_active, this))
+        {
+            _active = null;
+        }
+    }
+
+    private void PatchFollowerCloseMethods()
+    {
+        Type interactionType = AccessTools.TypeByName("interaction_FollowerInteraction") ??
+            throw new TypeLoadException("interaction_FollowerInteraction");
+
+        foreach (MethodInfo closeMethod in interactionType
+                     .GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                     .Where(method =>
+                         string.Equals(method.Name, "Close", StringComparison.Ordinal)))
+        {
+            try
+            {
+                _harmony.Patch(
+                    closeMethod,
+                    postfix: new HarmonyMethod(
+                        typeof(FollowerInteractionRuntimeController),
+                        nameof(CommandClosePostfix)));
+                _patchedMethods.Add(closeMethod);
+            }
+            catch (Exception exception)
+            {
+                _log.LogWarning(
+                    $"[BF-FOLLOWER] RUNTIME_PATCH_FAILED patch=Close/{closeMethod.GetParameters().Length} " +
+                    $"error={Sanitize(exception.Message)}");
+            }
+        }
+    }
+
+    private static MethodBase ResolveFollowerCommandMethod()
+    {
+        Type interactionType = AccessTools.TypeByName("interaction_FollowerInteraction") ??
+            throw new TypeLoadException("interaction_FollowerInteraction");
+
+        return interactionType
+            .GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+            .FirstOrDefault(method =>
+                string.Equals(
+                    method.Name,
+                    "OnFollowerCommandFinalized",
+                    StringComparison.Ordinal) &&
+                method.GetParameters().Length == 1) ??
+            throw new MissingMethodException(
+                interactionType.FullName,
+                "OnFollowerCommandFinalized");
+    }
+
+    private static void CommandExecutionPrefix(object __instance)
+    {
+        FollowerInteractionRuntimeController? active = _active;
+        if (active == null ||
+            !FollowerInteractionRuntimeState.IsLocalInteraction(__instance))
+        {
+            return;
+        }
+
+        active._executingInteractions[GetObjectId(__instance)] = __instance;
+    }
+
+    private static void CommandClosePostfix(object __instance)
+    {
+        _active?._executingInteractions.Remove(GetObjectId(__instance));
+    }
+
+    private static int GetObjectId(object instance)
+    {
+        return instance is UnityEngine.Object unityObject
+            ? unityObject.GetInstanceID()
+            : instance.GetHashCode();
     }
 
     private void Patch(
@@ -172,16 +279,16 @@ internal static class FollowerInteractionRuntimeState
 
     internal static bool IsLocalInteraction(object? interaction)
     {
-        if (interaction == null)
-        {
-            return false;
-        }
+        return interaction != null && FindSession(interaction) != null;
+    }
 
+    private static object? FindSession(object interaction)
+    {
         object? controller = ActiveControllerField?.GetValue(null);
         object? sessions = controller == null ? null : SessionsField?.GetValue(controller);
         if (sessions is not IEnumerable enumerable)
         {
-            return false;
+            return null;
         }
 
         foreach (object? entry in enumerable)
@@ -203,8 +310,43 @@ internal static class FollowerInteractionRuntimeState
             object? sessionInteraction = interactionField?.GetValue(session);
             if (ReferenceEquals(sessionInteraction, interaction))
             {
+                return session;
+            }
+        }
+
+        return null;
+    }
+
+    internal static bool TryKeepSessionAlive(object interaction)
+    {
+        object? session = FindSession(interaction);
+        if (session == null)
+        {
+            return false;
+        }
+
+        try
+        {
+            PropertyInfo? closingProperty = session.GetType().GetProperty(
+                "ClosingSince",
+                InstanceFlags);
+            if (closingProperty?.CanWrite == true)
+            {
+                closingProperty.SetValue(session, 0.0f);
                 return true;
             }
+
+            FieldInfo? closingField = session.GetType().GetField(
+                "<ClosingSince>k__BackingField",
+                InstanceFlags);
+            if (closingField != null)
+            {
+                closingField.SetValue(session, 0.0f);
+                return true;
+            }
+        }
+        catch
+        {
         }
 
         return false;
