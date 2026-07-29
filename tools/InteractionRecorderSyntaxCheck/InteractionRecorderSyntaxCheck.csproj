@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Diagnostics\InteractionRecorder.cs" Link="InteractionRecorder.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Diagnostics\TargetedMethodTracer.cs" Link="TargetedMethodTracer.cs" />
+  </ItemGroup>
+</Project>

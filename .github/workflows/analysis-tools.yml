@@ -1,0 +1,106 @@
+name: Analysis tools validation
+
+on:
+  pull_request:
+    paths:
+      - 'tools/**'
+      - 'src/COTLMP.BaseFreedom/Diagnostics/InteractionRecorder.cs'
+      - 'src/COTLMP.BaseFreedom/Plugin.cs'
+      - 'src/COTLMP.BaseFreedom/PluginConfig.cs'
+      - 'src/COTLMP.BaseFreedom/COTLMP.BaseFreedom.csproj'
+      - '.github/workflows/analysis-tools.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'tools/**'
+      - 'src/COTLMP.BaseFreedom/Diagnostics/InteractionRecorder.cs'
+      - 'src/COTLMP.BaseFreedom/Plugin.cs'
+      - 'src/COTLMP.BaseFreedom/PluginConfig.cs'
+      - 'src/COTLMP.BaseFreedom/COTLMP.BaseFreedom.csproj'
+      - '.github/workflows/analysis-tools.yml'
+
+jobs:
+  validate-analysis-tools:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Compile focused interaction recorder
+        run: dotnet build tools/InteractionRecorderSyntaxCheck/InteractionRecorderSyntaxCheck.csproj --configuration Release
+
+      - name: Build metadata extractor
+        run: dotnet build tools/GameKnowledgeExtractor/GameKnowledgeExtractor.csproj --configuration Release
+
+      - name: Smoke test metadata extractor
+        shell: pwsh
+        run: |
+          $outputDirectory = Join-Path $env:RUNNER_TEMP 'game-knowledge-smoke'
+          New-Item -ItemType Directory -Force -Path $outputDirectory | Out-Null
+
+          $fullOutput = Join-Path $outputDirectory 'full.json'
+          $filteredOutput = Join-Path $outputDirectory 'filtered.json'
+          $markdownOutput = Join-Path $outputDirectory 'filtered.md'
+          $extractorAssembly = Join-Path $PWD 'tools\GameKnowledgeExtractor\bin\Release\net8.0\GameKnowledgeExtractor.dll'
+
+          dotnet run `
+            --project tools/GameKnowledgeExtractor/GameKnowledgeExtractor.csproj `
+            --configuration Release `
+            --no-build `
+            -- `
+            --output-full $fullOutput `
+            --output-filtered $filteredOutput `
+            --output-markdown $markdownOutput `
+            --assembly $extractorAssembly
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          foreach ($requiredFile in @($fullOutput, $filteredOutput, $markdownOutput)) {
+            if (-not (Test-Path -LiteralPath $requiredFile)) {
+              throw "Expected extractor output was not created: $requiredFile"
+            }
+          }
+
+      - name: Parse PowerShell scripts
+        shell: pwsh
+        run: |
+          $failed = $false
+          Get-ChildItem -LiteralPath tools -Recurse -File -Filter '*.ps1' | ForEach-Object {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile(
+              $_.FullName,
+              [ref]$tokens,
+              [ref]$errors
+            ) | Out-Null
+
+            if ($errors.Count -gt 0) {
+              $failed = $true
+              Write-Error "PowerShell syntax errors in $($_.FullName):"
+              $errors | ForEach-Object { Write-Error $_.Message }
+            }
+          }
+
+          if ($failed) {
+            exit 1
+          }
+
+      - name: Validate safe diagnostic defaults
+        shell: pwsh
+        run: |
+          $pluginConfig = Get-Content -LiteralPath 'src\COTLMP.BaseFreedom\PluginConfig.cs' -Raw
+          if ($pluginConfig -notmatch 'config\.Bind\("Diagnostics",\s*"Enabled",\s*false') {
+            throw 'Runtime diagnostics must remain disabled by default.'
+          }
+          if ($pluginConfig -notmatch 'config\.Bind\("Interaction Recorder",\s*"Enabled",\s*false') {
+            throw 'Interaction recorder must remain disabled by default.'
+          }

@@ -1,12 +1,18 @@
-﻿# ============================================================
+# ============================================================
 # REFERÊNCIAS LOCAIS E ARQUIVOS PROPRIETÁRIOS
 # ============================================================
 
 references-local/*
 !references-local/.gitkeep
 
+analysis-local/*
+!analysis-local/.gitkeep
+
 diagnostics-local/*
 !diagnostics-local/.gitkeep
+
+# Relatórios sanitizados podem ser versionados em game-knowledge/generated.
+# Qualquer saída bruta ou decompilada deve permanecer apenas em analysis-local.
 
 # Assemblies e arquivos compilados
 *.dll
