@@ -26,7 +26,7 @@ internal sealed class IndependentPlantingFastHideController : IDisposable
     private readonly Harmony _harmony;
     private readonly ManualLogSource _log;
     private readonly PluginConfig _config;
-    private readonly HashSet<int> _loggedSelectors = new();
+    private readonly HashSet<int> _twoOwnerSessionSelectors = new();
 
     private Type? _selectorType;
     private FieldInfo? _selectorOverlaysField;
@@ -98,7 +98,7 @@ internal sealed class IndependentPlantingFastHideController : IDisposable
 
             _started = true;
             _log.LogInfo(
-                "[BF-PLANT-HIDE] STARTED mode=immediate-when-two-owners " +
+                "[BF-PLANT-HIDE] STARTED mode=immediate-for-two-owner-session " +
                 "fallback=original-animation");
         }
         catch (Exception exception)
@@ -111,7 +111,7 @@ internal sealed class IndependentPlantingFastHideController : IDisposable
 
     public void Dispose()
     {
-        _loggedSelectors.Clear();
+        _twoOwnerSessionSelectors.Clear();
         _started = false;
 
         if (ReferenceEquals(_active, this))
@@ -141,13 +141,11 @@ internal sealed class IndependentPlantingFastHideController : IDisposable
         immediate = true;
 
         int selectorId = GetObjectId(__instance);
-        if (active._loggedSelectors.Add(selectorId))
-        {
-            active._log.LogInfo(
-                $"[BF-PLANT-HIDE] FORCE_IMMEDIATE selector={FormatUnityObject(__instance)} " +
-                $"context={Sanitize(context)} activeOwners={activeOwners.ToString(CultureInfo.InvariantCulture)} " +
-                "reason=avoid-selector-hide-main-thread-stall");
-        }
+        active._twoOwnerSessionSelectors.Remove(selectorId);
+        active._log.LogInfo(
+            $"[BF-PLANT-HIDE] FORCE_IMMEDIATE selector={FormatUnityObject(__instance)} " +
+            $"context={Sanitize(context)} activeOwners={activeOwners.ToString(CultureInfo.InvariantCulture)} " +
+            "reason=selector-belonged-to-two-owner-session");
     }
 
     private bool ShouldUseImmediateHide(
@@ -171,7 +169,15 @@ internal sealed class IndependentPlantingFastHideController : IDisposable
             return false;
         }
 
+        int selectorId = GetObjectId(selector);
+        if (_twoOwnerSessionSelectors.Contains(selectorId))
+        {
+            activeOwners = CountActiveOwners(overlays);
+            return true;
+        }
+
         var ownerIds = new HashSet<int>();
+        var activeSelectorIds = new List<int>();
 
         for (int index = 0; index < overlays.Count; index++)
         {
@@ -194,15 +200,48 @@ internal sealed class IndependentPlantingFastHideController : IDisposable
             }
 
             ownerIds.Add(GetObjectId(owner!));
-            if (ownerIds.Count >= 2)
-            {
-                activeOwners = ownerIds.Count;
-                return true;
-            }
+            activeSelectorIds.Add(GetObjectId(candidate));
         }
 
         activeOwners = ownerIds.Count;
-        return false;
+        if (activeOwners < 2)
+        {
+            return false;
+        }
+
+        foreach (int activeSelectorId in activeSelectorIds)
+        {
+            _twoOwnerSessionSelectors.Add(activeSelectorId);
+        }
+
+        return _twoOwnerSessionSelectors.Contains(selectorId);
+    }
+
+    private int CountActiveOwners(IList overlays)
+    {
+        var ownerIds = new HashSet<int>();
+
+        for (int index = 0; index < overlays.Count; index++)
+        {
+            object? candidate = overlays[index];
+            if (candidate == null || !IsSelectorActive(candidate))
+            {
+                continue;
+            }
+
+            if (!IsPlantingContext(ReadSelectorContext(candidate)))
+            {
+                continue;
+            }
+
+            object? owner = _selectorOwnerField?.GetValue(candidate);
+            if (IsUnityObjectAlive(owner))
+            {
+                ownerIds.Add(GetObjectId(owner!));
+            }
+        }
+
+        return ownerIds.Count;
     }
 
     private bool IsSelectorActive(object selector)
