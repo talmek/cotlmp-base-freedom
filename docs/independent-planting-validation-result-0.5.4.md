@@ -72,14 +72,15 @@ The remaining pause is therefore inside the original animated selector hide path
 
 The same session ended with DOTween safe-mode reports for missing targets, reinforcing that the selector animation path is not healthy in the simultaneous-overlay scenario.
 
-## 0.5.5 decision
+## 0.5.5 decision and implementation
 
-Add a narrow Harmony prefix to `UIMenuBase.Hide(bool)`:
+A narrow Harmony prefix was added to `UIMenuBase.Hide(bool)`:
 
 - detect `Plant` and `AddFertiliser` selectors;
 - when two distinct owners are active, mark both selectors as members of the concurrent session;
 - force `immediate=true` when either marked selector closes, including the second selector after the first one has disappeared;
 - retain the original `UIMenuBase.Hide` implementation, callbacks, player-state restoration and selector destruction;
+- remove eligibility on hide or selector destruction;
 - preserve the normal animation for unrelated menus and sessions that never became concurrent.
 
 Expected log:
@@ -88,4 +89,4 @@ Expected log:
 [BF-PLANT-HIDE] FORCE_IMMEDIATE ... reason=selector-belonged-to-two-owner-session
 ```
 
-The detailed profiler remains enabled for the next controlled session so the new `UIMenuBase.Hide` duration can be compared directly with `1066.913 ms` and `558.120 ms`.
+The fast-hide controller, profiler, scripts and safe defaults compiled successfully in CI. The detailed profiler remains enabled for the next controlled session so the new `UIMenuBase.Hide` duration can be compared directly with `1066.913 ms` and `558.120 ms`.
