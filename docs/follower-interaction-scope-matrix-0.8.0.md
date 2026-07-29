@@ -51,6 +51,8 @@ Functional groups include:
 
 Gameplay effects and save mutations continue to run through the original callbacks.
 
+The local session remains owned after the wheel closes and is released only when the original interaction `Close` executes. This prevents long animations and the Surveillance summary menu from losing camera, input and cleanup protection partway through the command.
+
 ## Exact conditions that retain the original path
 
 ### Progression and scripted dialogue
@@ -112,6 +114,6 @@ One consolidated gameplay checkpoint is sufficient for this implementation:
 - a Poet, FluteLover, Spy or unique follower in a routine state when available;
 - movement and resource collection by the non-owner;
 - shared camera during wheel and short dialogue;
-- one routine animation command;
+- one long routine animation command;
 - Surveillance / follower summary;
 - one explicit fallback, such as level-up, quest or tutorial.
