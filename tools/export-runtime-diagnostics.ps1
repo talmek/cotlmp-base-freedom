@@ -43,7 +43,7 @@ if (Test-Path -LiteralPath $pluginsPath) {
 
 $diagnosticLines = Select-String `
     -LiteralPath $logPath `
-    -Pattern '\[BF-DIAG\]|COTLMP Base Freedom|External COTLMP assemblies' |
+    -Pattern '\[BF-DIAG\]|\[BF-FOCUS\]|\[BF-INPUT\]|\[BF-CAMERA\]|COTLMP Base Freedom|External COTLMP assemblies' |
     ForEach-Object { $_.Line }
 
 $content = @(
