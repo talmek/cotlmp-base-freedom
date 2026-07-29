@@ -21,8 +21,12 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $configPath = Join-Path $GamePath 'BepInEx\config\com.kauay.cotlmp.basefreedom.cfg'
+$configDirectory = Split-Path -Parent $configPath
+New-Item -ItemType Directory -Force -Path $configDirectory | Out-Null
+
 if (-not (Test-Path -LiteralPath $configPath)) {
-    throw "Base Freedom config not found: $configPath. Run the game once with the plugin installed."
+    $utf8WithoutBom = [System.Text.UTF8Encoding]::new($false)
+    [System.IO.File]::WriteAllText($configPath, '', $utf8WithoutBom)
 }
 
 $configContent = Get-Content -LiteralPath $configPath -Raw
