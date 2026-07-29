@@ -59,7 +59,7 @@ internal sealed class PluginConfig
             config.Bind("Diagnostics", "LogGenericPlayerCandidates", false, "Registra a busca heurística ampla por objetos relacionados a jogadores. Pode gerar milhares de linhas."),
             config.Bind("Diagnostics", "LogFocusedRuntimeState", true, "Registra jogadores reais, câmera principal, slots COTLMP e atribuições Rewired."),
             config.Bind("Base Camera", "Enabled", false, "Ativa o zoom dinâmico somente na base e com pelo menos dois jogadores ativos."),
-            config.Bind("Base Camera", "MaximumDistance", 25.0f, "Teto absoluto do afastamento dinâmico. O valor original observado é 13."),
+            config.Bind("Base Camera", "MaximumDistance", 26.5f, "Teto absoluto do afastamento dinâmico. O valor original observado é 13."),
             config.Bind("Base Camera", "SeparationDeadZone", 6.0f, "Separação entre os jogadores que ainda preserva o enquadramento próximo original."),
             config.Bind("Base Camera", "ZoomPerUnit", 0.30f, "Quantidade acrescentada ao limite de zoom por unidade de separação acima da zona neutra."),
             config.Bind("Base Camera", "ZoomOutSpeed", 8.0f, "Velocidade de ampliação do enquadramento quando os jogadores se afastam."),
