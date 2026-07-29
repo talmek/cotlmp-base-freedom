@@ -60,6 +60,7 @@ namespace COTLMP.BaseFreedom
         internal StubConfigEntry<string> InteractionRecorderKeywords { get; } = new();
         internal StubConfigEntry<int> InteractionRecorderMaximumObjects { get; } = new();
         internal StubConfigEntry<bool> InteractionRecorderLogMemberValues { get; } = new();
+        internal StubConfigEntry<bool> IndependentPlantingEnabled { get; } = new();
     }
 }
 
@@ -75,11 +76,15 @@ namespace UnityEngine
         }
     }
 
-    public class MonoBehaviour : Object
+    public class Component : Object
     {
         public GameObject gameObject { get; } = new();
-        public bool enabled { get; set; }
         public Transform transform { get; } = new();
+    }
+
+    public class MonoBehaviour : Component
+    {
+        public bool enabled { get; set; }
     }
 
     public class GameObject : Object
