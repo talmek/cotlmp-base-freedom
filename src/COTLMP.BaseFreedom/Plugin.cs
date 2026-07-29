@@ -14,7 +14,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "com.kauay.cotlmp.basefreedom";
     public const string PluginName = "COTLMP Base Freedom";
-    public const string PluginVersion = "0.9.1";
+    public const string PluginVersion = "0.9.2";
 
     internal static ManualLogSource Log { get; private set; } = null!;
     internal static PluginConfig Settings { get; private set; } = null!;
@@ -29,6 +29,7 @@ public sealed class Plugin : BaseUnityPlugin
     private FollowerInteractionRuntimeController? _followerInteractionRuntimeController;
     private IndependentFollowerInteractionController? _independentFollowerInteractionController;
     private FollowerInteractionConcurrencyController? _followerInteractionConcurrencyController;
+    private FollowerInteractionOwnerIsolationController? _followerInteractionOwnerIsolationController;
     private FollowerInteractionWheelLayoutController? _followerInteractionWheelLayoutController;
     private BaseCameraZoomController? _baseCameraZoomController;
 
@@ -84,6 +85,13 @@ public sealed class Plugin : BaseUnityPlugin
                 Settings);
             _followerInteractionConcurrencyController.Start();
 
+            _followerInteractionOwnerIsolationController =
+                new FollowerInteractionOwnerIsolationController(
+                    _harmony,
+                    Log,
+                    Settings);
+            _followerInteractionOwnerIsolationController.Start();
+
             _followerInteractionWheelLayoutController = new FollowerInteractionWheelLayoutController(
                 Log,
                 Settings);
@@ -133,6 +141,9 @@ public sealed class Plugin : BaseUnityPlugin
 
             _followerInteractionWheelLayoutController?.Dispose();
             _followerInteractionWheelLayoutController = null;
+
+            _followerInteractionOwnerIsolationController?.Dispose();
+            _followerInteractionOwnerIsolationController = null;
 
             _followerInteractionConcurrencyController?.Dispose();
             _followerInteractionConcurrencyController = null;
