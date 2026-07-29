@@ -1,13 +1,13 @@
 # Planting confirmation prewarm — 0.5.4
 
-## Evidência medida
+## Evidência anterior
 
 Na validação `0.5.2`, a primeira confirmação simultânea apresentou:
 
 - callback de confirmação: `1083.083 ms`;
 - frame completo: `1085.401 ms`.
 
-A diferença de aproximadamente dois milissegundos exclui o layout e o navegador como origem principal da pausa.
+A diferença de aproximadamente dois milissegundos excluiu o layout e o navegador como origem principal da pausa.
 
 ## Pipeline confirmado pelas fontes focais
 
@@ -15,19 +15,11 @@ O callback de `FarmPlot` executa:
 
 1. cria um `InventoryItem` e chama `Init`;
 2. adiciona o item a `ToDeposit`;
-3. reproduz `event:/material/footstep_sand`;
+3. reproduz o áudio de material;
 4. chama `ResourceCustomTarget.Create`;
 5. remove exatamente uma semente por `Inventory.ChangeItemQuantity`;
 6. atualiza `UpdateCropImage` e `UpdateWatered`;
-7. o seletor inicia a ocultação.
-
-`InventoryItem.Init` somente atribui tipo e quantidade.
-
-`Structures_FarmerPlot.PlantSeed` somente deposita o item, zera o estágio de crescimento e calcula a quantidade futura de colheitas.
-
-`Inventory.ChangeItemQuantity` altera a quantidade, verifica itens zerados e dispara os eventos globais de inventário.
-
-## Candidato de primeira utilização
+7. inicia a ocultação do seletor.
 
 `ResourceCustomTarget.Create` contém uma inicialização síncrona sob demanda:
 
@@ -38,48 +30,61 @@ if (resourceCustomTargetPrefab == null)
 ObjectPool.Spawn(resourceCustomTargetPrefab, parent)
 ```
 
-Depois disso, a mesma chamada ainda:
-
-- inicializa o componente visual do recurso;
-- configura o tween;
-- cria o efeito visual bloqueado;
-- entrega o callback `FarmPlot.PlantSeed` para execução quando o recurso chega ao terreno.
-
-O `Resources.Load` ocorre somente enquanto o campo estático está nulo. Isso é compatível com uma pausa concentrada na primeira utilização do recurso durante a sessão.
-
 ## Mitigação 0.5.4
 
-`PlantingResourcePrewarmController` é executado durante a inicialização do Base Freedom quando `Independent Planting` está habilitado.
-
-Ele:
+`PlantingResourcePrewarmController`:
 
 1. resolve `ResourceCustomTarget` por reflexão;
 2. verifica `resourceCustomTargetPrefab`;
-3. carrega antecipadamente `Prefabs/Resources/ResourceCustomTarget`;
+3. carrega antecipadamente o prefab original;
 4. grava o prefab no mesmo campo estático usado pelo jogo;
-5. chama `ResourceCustomTarget.CreatePool(2)` para preparar duas utilizações simultâneas;
-6. registra separadamente o tempo do carregamento e da criação do pool.
+5. chama `ResourceCustomTarget.CreatePool(2)`;
+6. preserva integralmente o callback original.
 
-A rotina original de confirmação não é substituída. Escolha, consumo, destino, animação e callback continuam sendo executados pelo jogo.
+## Resultado medido da 0.5.4
 
-## Fallback
-
-- falha ao localizar o tipo ou campo: carregamento original sob demanda;
-- falha em `Resources.Load`: carregamento original sob demanda;
-- falha ao criar o pool: o prefab já carregado permanece disponível e somente o pool continua sob demanda;
-- feature desabilitada: nenhum prewarm é executado.
-
-## Logs esperados
+O prewarm foi bem-sucedido:
 
 ```text
-[BF-PLANT-PREWARM] PREFAB_READY ... durationMs=...
-[BF-PLANT-PREWARM] POOL_READY size=2 durationMs=...
+PREFAB_READY durationMs=5.146
+POOL_READY size=2 durationMs=7.307
 ```
 
-Fallback parcial:
+Durante a confirmação:
 
 ```text
-[BF-PLANT-PREWARM] POOL_PREPARE_FAILED ... fallback=prefab-only
+ResourceCustomTarget.Create seed=1.101 ms
+ResourceCustomTarget.Create fertiliser=0.100 ms
 ```
 
-O profiler `0.5.3` foi mantido na `0.5.4` para medir `ResourceCustomTarget.Create`, inventário, áudio, atualização visual, plantio e ocultação durante a confirmação.
+Portanto, o carregamento e o pool foram antecipados corretamente, mas não eram a origem da travada restante.
+
+## Gargalo confirmado
+
+O profiler isolou o fechamento animado:
+
+```text
+UIMenuBase.Hide seed=1066.913 ms
+UIMenuBase.Hide fertiliser=558.120 ms
+```
+
+Inventário, áudio, recurso e atualização visual somaram poucos milissegundos. O vídeo também posiciona a pausa no momento em que o seletor desaparece.
+
+## Mitigação 0.5.5
+
+`IndependentPlantingFastHideController` altera somente o argumento existente de `UIMenuBase.Hide(bool)`:
+
+- quando dois owners possuem seletores de plantio/fertilizante, os dois seletores são marcados como parte da sessão concorrente;
+- quando qualquer um deles chama `Hide(false)`, o argumento passa para `true`;
+- o método original continua executando callbacks, restauração de estado e destruição;
+- somente a animação DOTween de saída é ignorada;
+- menus não relacionados e sessões que nunca tiveram dois owners mantêm o comportamento original.
+
+Logs esperados:
+
+```text
+[BF-PLANT-HIDE] STARTED mode=immediate-for-two-owner-session
+[BF-PLANT-HIDE] FORCE_IMMEDIATE ...
+```
+
+O profiler permanece ativo para comparar diretamente a nova duração de `UIMenuBase.Hide` com os valores anteriores.
