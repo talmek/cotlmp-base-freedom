@@ -12,7 +12,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "com.kauay.cotlmp.basefreedom";
     public const string PluginName = "COTLMP Base Freedom";
-    public const string PluginVersion = "0.3.0";
+    public const string PluginVersion = "0.3.1";
 
     internal static ManualLogSource Log { get; private set; } = null!;
     internal static PluginConfig Settings { get; private set; } = null!;
@@ -46,8 +46,12 @@ public sealed class Plugin : BaseUnityPlugin
 
     private void Update()
     {
-        _baseCameraZoomController?.Tick();
         _runtimeDiagnostics?.Tick();
+    }
+
+    private void LateUpdate()
+    {
+        _baseCameraZoomController?.Tick();
     }
 
     private void OnDestroy()
