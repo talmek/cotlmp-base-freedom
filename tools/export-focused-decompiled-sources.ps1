@@ -1,0 +1,132 @@
+[CmdletBinding()]
+param(
+    [string]$RepositoryPath = (Split-Path -Parent $PSScriptRoot),
+
+    [string]$OutputDirectory,
+
+    [switch]$KeepExpandedDirectory
+)
+
+$ErrorActionPreference = 'Stop'
+
+$repositoryRoot = [System.IO.Path]::GetFullPath($RepositoryPath)
+$decompiledRoot = Join-Path $repositoryRoot 'analysis-local\decompiled'
+
+if (-not (Test-Path -LiteralPath $decompiledRoot -PathType Container)) {
+    throw "Local decompilation directory was not found: $decompiledRoot. Run tools\decompile-game-local.ps1 first."
+}
+
+if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
+    $OutputDirectory = Join-Path $repositoryRoot 'diagnostics-local\focused-decompiled-review'
+}
+else {
+    $OutputDirectory = [System.IO.Path]::GetFullPath($OutputDirectory)
+}
+
+$archivePath = "$OutputDirectory.zip"
+
+$targetFileNames = @(
+    'Interaction.cs',
+    'FarmPlot.cs',
+    'PlayerFarming.cs',
+    'CropController.cs',
+    'Interaction_SiloSeeder.cs',
+    'Interaction_StructureMenu.cs',
+    'interaction_FollowerInteraction.cs',
+    'CameraFollowTarget.cs',
+    'MMUIDialogWindow.cs',
+    'MMRadialLayoutGroup.cs',
+    'MMUIRadialGraphic.cs',
+    'RadialControllerNonUI.cs',
+    'UIMenuControlPrompts.cs'
+)
+
+if (Test-Path -LiteralPath $OutputDirectory) {
+    Remove-Item -LiteralPath $OutputDirectory -Recurse -Force
+}
+
+if (Test-Path -LiteralPath $archivePath) {
+    Remove-Item -LiteralPath $archivePath -Force
+}
+
+New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
+
+$allSourceFiles = Get-ChildItem -LiteralPath $decompiledRoot -Recurse -File -Filter '*.cs'
+$manifestRows = [System.Collections.Generic.List[object]]::new()
+$foundCount = 0
+
+foreach ($targetFileName in $targetFileNames) {
+    $matches = @($allSourceFiles | Where-Object { $_.Name -ieq $targetFileName })
+
+    if ($matches.Count -eq 0) {
+        $manifestRows.Add([pscustomobject]@{
+            RequestedFile = $targetFileName
+            Status = 'missing'
+            SourceRelativePath = ''
+            ExportRelativePath = ''
+            Sha256 = ''
+            SizeBytes = 0
+        })
+        continue
+    }
+
+    foreach ($match in $matches) {
+        $relativeSourcePath = [System.IO.Path]::GetRelativePath($decompiledRoot, $match.FullName)
+        $safeRelativePath = $relativeSourcePath.Replace(':', '_')
+        $destinationPath = Join-Path $OutputDirectory $safeRelativePath
+        $destinationDirectory = Split-Path -Parent $destinationPath
+
+        New-Item -ItemType Directory -Force -Path $destinationDirectory | Out-Null
+        Copy-Item -LiteralPath $match.FullName -Destination $destinationPath -Force
+
+        $hash = (Get-FileHash -LiteralPath $destinationPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $manifestRows.Add([pscustomobject]@{
+            RequestedFile = $targetFileName
+            Status = 'found'
+            SourceRelativePath = $relativeSourcePath
+            ExportRelativePath = [System.IO.Path]::GetRelativePath($OutputDirectory, $destinationPath)
+            Sha256 = $hash
+            SizeBytes = $match.Length
+        })
+        $foundCount++
+    }
+}
+
+$manifestPath = Join-Path $OutputDirectory 'focused-source-manifest.json'
+$manifest = [ordered]@{
+    GeneratedAt = [DateTimeOffset]::Now.ToString('o')
+    DecompiledRoot = $decompiledRoot
+    FoundFiles = $foundCount
+    RequestedFiles = $targetFileNames.Count
+    Files = $manifestRows
+}
+
+$utf8WithoutBom = [System.Text.UTF8Encoding]::new($false)
+[System.IO.File]::WriteAllText(
+    $manifestPath,
+    ($manifest | ConvertTo-Json -Depth 5),
+    $utf8WithoutBom)
+
+if ($foundCount -eq 0) {
+    throw 'None of the focused source files were found in the local decompilation output.'
+}
+
+Compress-Archive -LiteralPath (Join-Path $OutputDirectory '*') -DestinationPath $archivePath -CompressionLevel Optimal
+
+Write-Host "Focused decompiled source export created: $archivePath"
+Write-Host "Files found: $foundCount"
+
+$missingFiles = @($manifestRows | Where-Object { $_.Status -eq 'missing' } | Select-Object -ExpandProperty RequestedFile)
+if ($missingFiles.Count -gt 0) {
+    Write-Warning "Files not found: $($missingFiles -join ', ')"
+}
+
+Write-Host 'The archive is local diagnostic material. Do not add it or the expanded directory to Git.'
+
+if (-not $KeepExpandedDirectory) {
+    Remove-Item -LiteralPath $OutputDirectory -Recurse -Force
+    Write-Host 'Expanded directory removed; only the ignored ZIP remains.'
+}
+else {
+    Write-Host "Expanded directory retained: $OutputDirectory"
+}
