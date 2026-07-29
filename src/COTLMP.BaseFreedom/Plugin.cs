@@ -13,7 +13,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "com.kauay.cotlmp.basefreedom";
     public const string PluginName = "COTLMP Base Freedom";
-    public const string PluginVersion = "0.5.0";
+    public const string PluginVersion = "0.5.1";
 
     internal static ManualLogSource Log { get; private set; } = null!;
     internal static PluginConfig Settings { get; private set; } = null!;
@@ -23,6 +23,7 @@ public sealed class Plugin : BaseUnityPlugin
     private InteractionRecorder? _interactionRecorder;
     private TargetedMethodTracer? _targetedMethodTracer;
     private IndependentPlantingController? _independentPlantingController;
+    private IndependentPlantingNavigationController? _independentPlantingNavigationController;
     private BaseCameraZoomController? _baseCameraZoomController;
 
     private void Awake()
@@ -43,6 +44,12 @@ public sealed class Plugin : BaseUnityPlugin
         {
             _independentPlantingController = new IndependentPlantingController(_harmony, Log, Settings);
             _independentPlantingController.Start();
+
+            _independentPlantingNavigationController = new IndependentPlantingNavigationController(
+                _harmony,
+                Log,
+                Settings);
+            _independentPlantingNavigationController.Start();
         }
 
         if (Settings.DiagnosticsEnabled.Value)
@@ -68,6 +75,7 @@ public sealed class Plugin : BaseUnityPlugin
         _runtimeDiagnostics?.Tick();
         _interactionRecorder?.Tick();
         _independentPlantingController?.Tick();
+        _independentPlantingNavigationController?.Tick();
     }
 
     private void LateUpdate()
@@ -81,6 +89,9 @@ public sealed class Plugin : BaseUnityPlugin
         {
             _baseCameraZoomController?.Dispose();
             _baseCameraZoomController = null;
+
+            _independentPlantingNavigationController?.Dispose();
+            _independentPlantingNavigationController = null;
 
             _independentPlantingController?.Dispose();
             _independentPlantingController = null;
