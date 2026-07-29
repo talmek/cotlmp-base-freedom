@@ -45,19 +45,34 @@ else {
 $archivePath = "$OutputDirectory.zip"
 
 $targetFileNames = @(
+    # Shared interaction and player ownership.
     'Interaction.cs',
-    'FarmPlot.cs',
+    'Interactor.cs',
     'PlayerFarming.cs',
+    'StateMachine.cs',
+    'CoopManager.cs',
+
+    # Planting and seed-selection entry points.
+    'FarmPlot.cs',
     'CropController.cs',
     'Interaction_SiloSeeder.cs',
     'Interaction_StructureMenu.cs',
+
+    # Item-selector ownership and menu lifecycle.
+    'UIItemSelectorOverlayController.cs',
+    'UIManager.cs',
+    'UIMenuBase.cs',
+    'UISubmenuBase.cs',
+    'ItemSelector.cs',
+    'UIMenuControlPrompts.cs',
+
+    # Followers and global conversation camera.
     'interaction_FollowerInteraction.cs',
     'CameraFollowTarget.cs',
     'MMUIDialogWindow.cs',
     'MMRadialLayoutGroup.cs',
     'MMUIRadialGraphic.cs',
-    'RadialControllerNonUI.cs',
-    'UIMenuControlPrompts.cs'
+    'RadialControllerNonUI.cs'
 )
 
 if (Test-Path -LiteralPath $OutputDirectory) {
