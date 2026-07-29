@@ -28,6 +28,37 @@ jobs:
       - name: Build metadata extractor
         run: dotnet build tools/GameKnowledgeExtractor/GameKnowledgeExtractor.csproj --configuration Release
 
+      - name: Smoke test metadata extractor
+        shell: pwsh
+        run: |
+          $outputDirectory = Join-Path $env:RUNNER_TEMP 'game-knowledge-smoke'
+          New-Item -ItemType Directory -Force -Path $outputDirectory | Out-Null
+
+          $fullOutput = Join-Path $outputDirectory 'full.json'
+          $filteredOutput = Join-Path $outputDirectory 'filtered.json'
+          $markdownOutput = Join-Path $outputDirectory 'filtered.md'
+          $extractorAssembly = Join-Path $PWD 'tools\GameKnowledgeExtractor\bin\Release\net8.0\GameKnowledgeExtractor.dll'
+
+          dotnet run `
+            --project tools/GameKnowledgeExtractor/GameKnowledgeExtractor.csproj `
+            --configuration Release `
+            --no-build `
+            -- `
+            --output-full $fullOutput `
+            --output-filtered $filteredOutput `
+            --output-markdown $markdownOutput `
+            --assembly $extractorAssembly
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          foreach ($requiredFile in @($fullOutput, $filteredOutput, $markdownOutput)) {
+            if (-not (Test-Path -LiteralPath $requiredFile)) {
+              throw "Expected extractor output was not created: $requiredFile"
+            }
+          }
+
       - name: Parse PowerShell scripts
         shell: pwsh
         run: |
