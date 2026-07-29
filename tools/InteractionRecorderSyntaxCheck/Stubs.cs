@@ -109,6 +109,7 @@ namespace UnityEngine
     public static class Time
     {
         public static float unscaledTime { get; set; }
+        public static float unscaledDeltaTime { get; set; }
     }
 
     public static class Mathf
