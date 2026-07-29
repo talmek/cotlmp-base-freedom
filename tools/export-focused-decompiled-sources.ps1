@@ -58,6 +58,16 @@ $targetFileNames = @(
     'Interaction_SiloSeeder.cs',
     'Interaction_StructureMenu.cs',
 
+    # Plant confirmation pipeline and possible synchronous hotspots.
+    'ResourceCustomTarget.cs',
+    'Inventory.cs',
+    'InventoryItem.cs',
+    'Structures_FarmerPlot.cs',
+    'StructureBrain.cs',
+    'Structure.cs',
+    'ObjectiveManager.cs',
+    'AudioManager.cs',
+
     # Item-selector ownership and menu lifecycle.
     'UIItemSelectorOverlayController.cs',
     'UIManager.cs',
