@@ -60,6 +60,7 @@ namespace COTLMP.BaseFreedom
         internal StubConfigEntry<string> InteractionRecorderKeywords { get; } = new();
         internal StubConfigEntry<int> InteractionRecorderMaximumObjects { get; } = new();
         internal StubConfigEntry<bool> InteractionRecorderLogMemberValues { get; } = new();
+        internal StubConfigEntry<bool> IndependentPlantingEnabled { get; } = new();
     }
 }
 
@@ -75,11 +76,15 @@ namespace UnityEngine
         }
     }
 
-    public class MonoBehaviour : Object
+    public class Component : Object
     {
         public GameObject gameObject { get; } = new();
-        public bool enabled { get; set; }
         public Transform transform { get; } = new();
+    }
+
+    public class MonoBehaviour : Component
+    {
+        public bool enabled { get; set; }
     }
 
     public class GameObject : Object
@@ -95,6 +100,11 @@ namespace UnityEngine
 
     public static class Resources
     {
+        public static Object? Load(string path)
+        {
+            return null;
+        }
+
         public static T[] FindObjectsOfTypeAll<T>()
         {
             return Array.Empty<T>();
@@ -104,6 +114,7 @@ namespace UnityEngine
     public static class Time
     {
         public static float unscaledTime { get; set; }
+        public static float unscaledDeltaTime { get; set; }
     }
 
     public static class Mathf
@@ -116,6 +127,12 @@ namespace UnityEngine
 
     public struct Vector2
     {
+        public Vector2(float x, float y)
+        {
+            this.x = x;
+            this.y = y;
+        }
+
         public float x;
         public float y;
     }

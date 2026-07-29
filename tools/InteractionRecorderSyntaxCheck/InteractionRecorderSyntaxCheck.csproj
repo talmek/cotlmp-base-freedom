@@ -9,5 +9,8 @@
   <ItemGroup>
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Diagnostics\InteractionRecorder.cs" Link="InteractionRecorder.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Diagnostics\TargetedMethodTracer.cs" Link="TargetedMethodTracer.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Planting\IndependentPlantingController.cs" Link="IndependentPlantingController.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Planting\IndependentPlantingNavigationControllerV2.cs" Link="IndependentPlantingNavigationControllerV2.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Planting\IndependentPlantingLayoutController.cs" Link="IndependentPlantingLayoutController.cs" />
   </ItemGroup>
 </Project>
