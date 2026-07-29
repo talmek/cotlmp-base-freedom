@@ -98,6 +98,7 @@ public sealed class Plugin : BaseUnityPlugin
         _runtimeDiagnostics?.Tick();
         _interactionRecorder?.Tick();
         _independentPlantingController?.Tick();
+        _followerInteractionRuntimeController?.Tick();
         _independentFollowerInteractionController?.Tick();
     }
 
