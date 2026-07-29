@@ -27,12 +27,13 @@ Follower interactions should behave like the independent planting selector:
 - short text responses and thought-reading use the original speech bubble instead of the global cinematic window;
 - closing one interaction does not overwrite unrelated player state.
 
-## 0.7.0 functional milestone
+## 0.7.1 functional milestone
 
 The first milestone covers normal adult followers in routine states:
 
 - open and close the follower interaction wheel;
 - worker commands;
+- wake sleeping or bed-rest followers through the original `WakeUp` command;
 - bless;
 - intimidate when available;
 - read thoughts / surveillance;
@@ -64,9 +65,11 @@ The local path rejects:
 - followers ready to level up;
 - followers that can give sin;
 - cursed or special states;
-- sleep, floating, leave-cult and player-attention tasks;
+- floating, leave-cult and player-attention tasks;
 - Poet, FluteLover and Spy traits;
 - lightning/special interaction events.
+
+`Sleep` and `SleepBedRest` are routine states. Their original command list is preserved through the local path, including `WakeUp` and `Surveillance` when available.
 
 Rejected interactions keep the original behavior.
 
@@ -161,4 +164,4 @@ The consolidated checkpoint is documented in:
 docs/independent-follower-interactions-validation.md
 ```
 
-The first gameplay session must validate camera continuity, non-owner movement, worker commands, Bless, Intimidate, thought speech bubbles, cancel and conservative fallback before the PR can leave draft state.
+The first gameplay session must validate camera continuity, non-owner movement, sleeping follower wake-up, worker commands, Bless, Intimidate, thought speech bubbles, cancel and conservative fallback before the PR can leave draft state.
