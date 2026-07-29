@@ -81,6 +81,11 @@ namespace UnityEngine
     {
         public GameObject gameObject { get; } = new();
         public Transform transform { get; } = new();
+
+        public T? GetComponentInParent<T>() where T : class
+        {
+            return null;
+        }
     }
 
     public class MonoBehaviour : Component
@@ -97,6 +102,57 @@ namespace UnityEngine
     public class Transform : Object
     {
         public Transform? parent { get; set; }
+        public Vector3 position { get; set; }
+        public Vector3 localPosition { get; set; }
+        public Vector3 localScale { get; set; }
+
+        public Vector3 TransformPoint(Vector3 point)
+        {
+            return point;
+        }
+    }
+
+    public class RectTransform : Transform
+    {
+        public Rect rect { get; set; }
+        public Vector2 anchoredPosition { get; set; }
+    }
+
+    public class Camera : Component
+    {
+        public static Camera? main { get; set; }
+
+        public Vector3 WorldToScreenPoint(Vector3 position)
+        {
+            return position;
+        }
+    }
+
+    public class Canvas : Component
+    {
+        public RenderMode renderMode { get; set; }
+        public Camera? worldCamera { get; set; }
+        public float scaleFactor { get; set; } = 1.0f;
+    }
+
+    public enum RenderMode
+    {
+        ScreenSpaceOverlay,
+        ScreenSpaceCamera,
+        WorldSpace
+    }
+
+    public static class RectTransformUtility
+    {
+        public static bool ScreenPointToLocalPointInRectangle(
+            RectTransform rect,
+            Vector2 screenPoint,
+            Camera? camera,
+            out Vector2 localPoint)
+        {
+            localPoint = screenPoint;
+            return true;
+        }
     }
 
     public static class Resources
@@ -124,6 +180,21 @@ namespace UnityEngine
         {
             return Math.Max(left, right);
         }
+
+        public static float Clamp(float value, float minimum, float maximum)
+        {
+            return Math.Max(minimum, Math.Min(maximum, value));
+        }
+    }
+
+    public struct Rect
+    {
+        public float xMin;
+        public float xMax;
+        public float yMin;
+        public float yMax;
+        public float width;
+        public float height;
     }
 
     public struct Vector2
@@ -140,6 +211,13 @@ namespace UnityEngine
 
     public struct Vector3
     {
+        public Vector3(float x, float y, float z)
+        {
+            this.x = x;
+            this.y = y;
+            this.z = z;
+        }
+
         public float x;
         public float y;
         public float z;
