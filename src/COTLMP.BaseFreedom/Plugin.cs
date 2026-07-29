@@ -14,7 +14,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "com.kauay.cotlmp.basefreedom";
     public const string PluginName = "COTLMP Base Freedom";
-    public const string PluginVersion = "0.8.1";
+    public const string PluginVersion = "0.8.2";
 
     internal static ManualLogSource Log { get; private set; } = null!;
     internal static PluginConfig Settings { get; private set; } = null!;
@@ -28,6 +28,7 @@ public sealed class Plugin : BaseUnityPlugin
     private IndependentPlantingLayoutController? _independentPlantingLayoutController;
     private FollowerInteractionRuntimeController? _followerInteractionRuntimeController;
     private IndependentFollowerInteractionController? _independentFollowerInteractionController;
+    private FollowerInteractionWheelLayoutController? _followerInteractionWheelLayoutController;
     private BaseCameraZoomController? _baseCameraZoomController;
 
     private void Awake()
@@ -73,6 +74,11 @@ public sealed class Plugin : BaseUnityPlugin
                 Log,
                 Settings);
             _independentFollowerInteractionController.Start();
+
+            _followerInteractionWheelLayoutController = new FollowerInteractionWheelLayoutController(
+                Log,
+                Settings);
+            _followerInteractionWheelLayoutController.Start();
         }
 
         if (Settings.DiagnosticsEnabled.Value)
@@ -106,6 +112,7 @@ public sealed class Plugin : BaseUnityPlugin
     {
         _baseCameraZoomController?.Tick();
         _independentPlantingLayoutController?.Tick();
+        _followerInteractionWheelLayoutController?.Tick();
     }
 
     private void OnDestroy()
@@ -114,6 +121,9 @@ public sealed class Plugin : BaseUnityPlugin
         {
             _baseCameraZoomController?.Dispose();
             _baseCameraZoomController = null;
+
+            _followerInteractionWheelLayoutController?.Dispose();
+            _followerInteractionWheelLayoutController = null;
 
             _independentFollowerInteractionController?.Dispose();
             _independentFollowerInteractionController = null;
