@@ -13,7 +13,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "com.kauay.cotlmp.basefreedom";
     public const string PluginName = "COTLMP Base Freedom";
-    public const string PluginVersion = "0.5.3";
+    public const string PluginVersion = "0.5.4";
 
     internal static ManualLogSource Log { get; private set; } = null!;
     internal static PluginConfig Settings { get; private set; } = null!;
@@ -44,6 +44,8 @@ public sealed class Plugin : BaseUnityPlugin
 
         if (Settings.IndependentPlantingEnabled.Value)
         {
+            new PlantingResourcePrewarmController(Log, Settings).Start();
+
             _independentPlantingController = new IndependentPlantingController(_harmony, Log, Settings);
             _independentPlantingController.Start();
 
