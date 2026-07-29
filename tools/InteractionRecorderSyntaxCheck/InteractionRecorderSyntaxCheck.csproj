@@ -9,5 +9,6 @@
   <ItemGroup>
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Diagnostics\InteractionRecorder.cs" Link="InteractionRecorder.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Diagnostics\TargetedMethodTracer.cs" Link="TargetedMethodTracer.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Planting\IndependentPlantingController.cs" Link="IndependentPlantingController.cs" />
   </ItemGroup>
 </Project>
