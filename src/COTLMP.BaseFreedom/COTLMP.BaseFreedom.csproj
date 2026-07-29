@@ -1,0 +1,58 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <AssemblyName>COTLMP.BaseFreedom</AssemblyName>
+    <RootNamespace>COTLMP.BaseFreedom</RootNamespace>
+    <Version>0.1.0</Version>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <GameReferencesDir>$(MSBuildThisFileDirectory)..\..\references-local\Managed</GameReferencesDir>
+    <BepInExReferencesDir>$(MSBuildThisFileDirectory)..\..\references-local\BepInEx\core</BepInExReferencesDir>
+    <COTLMPReferencesDir>$(MSBuildThisFileDirectory)..\..\references-local\COTLMP</COTLMPReferencesDir>
+    <BepInEx5Assembly>$(BepInExReferencesDir)\BepInEx.dll</BepInEx5Assembly>
+    <BepInEx6CoreAssembly>$(BepInExReferencesDir)\BepInEx.Core.dll</BepInEx6CoreAssembly>
+    <BepInEx6UnityAssembly>$(BepInExReferencesDir)\BepInEx.Unity.Mono.dll</BepInEx6UnityAssembly>
+  </PropertyGroup>
+
+  <ItemGroup Condition="Exists('$(BepInEx5Assembly)')">
+    <Reference Include="BepInEx">
+      <HintPath>$(BepInEx5Assembly)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup Condition="!Exists('$(BepInEx5Assembly)') and Exists('$(BepInEx6CoreAssembly)') and Exists('$(BepInEx6UnityAssembly)')">
+    <Reference Include="BepInEx.Core">
+      <HintPath>$(BepInEx6CoreAssembly)</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="BepInEx.Unity.Mono">
+      <HintPath>$(BepInEx6UnityAssembly)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="0Harmony">
+      <HintPath>$(BepInExReferencesDir)\0Harmony.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine">
+      <HintPath>$(GameReferencesDir)\UnityEngine.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.CoreModule">
+      <HintPath>$(GameReferencesDir)\UnityEngine.CoreModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <Target Name="ValidateLocalReferences" BeforeTargets="ResolveReferences">
+    <Error Condition="!Exists('$(BepInEx5Assembly)') and !(Exists('$(BepInEx6CoreAssembly)') and Exists('$(BepInEx6UnityAssembly)'))" Text="No supported BepInEx reference set was found. Run tools/setup-references.ps1." />
+    <Error Condition="!Exists('$(BepInExReferencesDir)\0Harmony.dll')" Text="0Harmony.dll was not found. Run tools/setup-references.ps1." />
+    <Error Condition="!Exists('$(GameReferencesDir)\UnityEngine.dll')" Text="UnityEngine.dll was not found. Run tools/setup-references.ps1." />
+    <Error Condition="!Exists('$(GameReferencesDir)\UnityEngine.CoreModule.dll')" Text="UnityEngine.CoreModule.dll was not found. Run tools/setup-references.ps1." />
+  </Target>
+</Project>
