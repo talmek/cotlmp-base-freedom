@@ -18,5 +18,6 @@
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerTutorialEligibilityPatch.cs" Link="FollowerTutorialEligibilityPatch.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionEligibilityController.cs" Link="FollowerInteractionEligibilityController.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionRuntimeController.cs" Link="FollowerInteractionRuntimeController.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionWheelLayoutController.cs" Link="FollowerInteractionWheelLayoutController.cs" />
   </ItemGroup>
 </Project>
