@@ -125,4 +125,4 @@ Write-Host "MaximumDistance: $maximumDistanceValue"
 Write-Host "SeparationDeadZone: $deadZoneValue"
 Write-Host "ZoomPerUnit: $zoomPerUnitValue"
 Write-Host "ZoomOutSpeed: $zoomOutSpeedValue"
-Write-Host "ZoomInSpeed: $zoomInSpeedValue"}
+Write-Host "ZoomInSpeed: $zoomInSpeedValue"
