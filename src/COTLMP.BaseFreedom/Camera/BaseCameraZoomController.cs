@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
 using BepInEx.Logging;
@@ -270,7 +271,7 @@ internal sealed class BaseCameraZoomController : IDisposable
 
     private static int CountActivePlayers(Scene activeScene)
     {
-        int count = 0;
+        var playerObjectIds = new HashSet<int>();
 
         foreach (MonoBehaviour behaviour in Resources.FindObjectsOfTypeAll<MonoBehaviour>())
         {
@@ -284,7 +285,7 @@ internal sealed class BaseCameraZoomController : IDisposable
                     continue;
                 }
 
-                count++;
+                playerObjectIds.Add(behaviour.gameObject.GetInstanceID());
             }
             catch
             {
@@ -292,7 +293,7 @@ internal sealed class BaseCameraZoomController : IDisposable
             }
         }
 
-        return count;
+        return playerObjectIds.Count;
     }
 
     private static bool IsBaseScene(Scene scene)
