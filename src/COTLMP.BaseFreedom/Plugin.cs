@@ -13,7 +13,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "com.kauay.cotlmp.basefreedom";
     public const string PluginName = "COTLMP Base Freedom";
-    public const string PluginVersion = "0.5.2";
+    public const string PluginVersion = "0.5.3";
 
     internal static ManualLogSource Log { get; private set; } = null!;
     internal static PluginConfig Settings { get; private set; } = null!;
@@ -25,6 +25,7 @@ public sealed class Plugin : BaseUnityPlugin
     private IndependentPlantingController? _independentPlantingController;
     private IndependentPlantingNavigationControllerV2? _independentPlantingNavigationController;
     private IndependentPlantingLayoutController? _independentPlantingLayoutController;
+    private PlantingConfirmationProfiler? _plantingConfirmationProfiler;
     private BaseCameraZoomController? _baseCameraZoomController;
 
     private void Awake()
@@ -54,6 +55,9 @@ public sealed class Plugin : BaseUnityPlugin
 
             _independentPlantingLayoutController = new IndependentPlantingLayoutController(Log, Settings);
             _independentPlantingLayoutController.Start();
+
+            _plantingConfirmationProfiler = new PlantingConfirmationProfiler(_harmony, Log, Settings);
+            _plantingConfirmationProfiler.Start();
         }
 
         if (Settings.DiagnosticsEnabled.Value)
@@ -93,6 +97,9 @@ public sealed class Plugin : BaseUnityPlugin
         {
             _baseCameraZoomController?.Dispose();
             _baseCameraZoomController = null;
+
+            _plantingConfirmationProfiler?.Dispose();
+            _plantingConfirmationProfiler = null;
 
             _independentPlantingLayoutController?.Dispose();
             _independentPlantingLayoutController = null;
