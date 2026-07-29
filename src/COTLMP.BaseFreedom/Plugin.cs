@@ -1,6 +1,7 @@
 using System;
 using BepInEx;
 using BepInEx.Logging;
+using COTLMP.BaseFreedom.Camera;
 using COTLMP.BaseFreedom.Diagnostics;
 using HarmonyLib;
 
@@ -11,13 +12,14 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "com.kauay.cotlmp.basefreedom";
     public const string PluginName = "COTLMP Base Freedom";
-    public const string PluginVersion = "0.2.1";
+    public const string PluginVersion = "0.3.0";
 
     internal static ManualLogSource Log { get; private set; } = null!;
     internal static PluginConfig Settings { get; private set; } = null!;
 
     private Harmony? _harmony;
     private RuntimeDiagnostics? _runtimeDiagnostics;
+    private BaseCameraZoomController? _baseCameraZoomController;
 
     private void Awake()
     {
@@ -31,6 +33,8 @@ public sealed class Plugin : BaseUnityPlugin
         _harmony = new Harmony(PluginGuid);
         _harmony.PatchAll(typeof(Plugin).Assembly);
 
+        _baseCameraZoomController = new BaseCameraZoomController(Log, Settings);
+
         if (Settings.DiagnosticsEnabled.Value)
         {
             _runtimeDiagnostics = new RuntimeDiagnostics(Log, Settings);
@@ -42,6 +46,7 @@ public sealed class Plugin : BaseUnityPlugin
 
     private void Update()
     {
+        _baseCameraZoomController?.Tick();
         _runtimeDiagnostics?.Tick();
     }
 
@@ -49,6 +54,9 @@ public sealed class Plugin : BaseUnityPlugin
     {
         try
         {
+            _baseCameraZoomController?.Dispose();
+            _baseCameraZoomController = null;
+
             _runtimeDiagnostics?.Dispose();
             _runtimeDiagnostics = null;
 
