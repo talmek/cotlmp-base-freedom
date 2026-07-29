@@ -7,6 +7,7 @@ using System.Reflection;
 using BepInEx.Logging;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using UnityCamera = UnityEngine.Camera;
 
 namespace COTLMP.BaseFreedom.Diagnostics;
 
@@ -195,7 +196,7 @@ internal static class FocusedRuntimeDiagnostics
 
     private static void LogPrimaryCameraControllerState(ManualLogSource log, bool includeMemberInventory)
     {
-        Camera? camera = Resources.FindObjectsOfTypeAll<Camera>()
+        UnityCamera? camera = Resources.FindObjectsOfTypeAll<UnityCamera>()
             .Where(cameraCandidate => cameraCandidate != null)
             .Where(cameraCandidate => IsLoadedRuntimeObject(cameraCandidate.gameObject))
             .Where(cameraCandidate => cameraCandidate.gameObject.activeInHierarchy && cameraCandidate.enabled)
