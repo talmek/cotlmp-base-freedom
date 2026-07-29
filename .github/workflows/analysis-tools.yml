@@ -93,3 +93,14 @@ jobs:
           if ($failed) {
             exit 1
           }
+
+      - name: Validate safe diagnostic defaults
+        shell: pwsh
+        run: |
+          $pluginConfig = Get-Content -LiteralPath 'src\COTLMP.BaseFreedom\PluginConfig.cs' -Raw
+          if ($pluginConfig -notmatch 'config\.Bind\("Diagnostics",\s*"Enabled",\s*false') {
+            throw 'Runtime diagnostics must remain disabled by default.'
+          }
+          if ($pluginConfig -notmatch 'config\.Bind\("Interaction Recorder",\s*"Enabled",\s*false') {
+            throw 'Interaction recorder must remain disabled by default.'
+          }
