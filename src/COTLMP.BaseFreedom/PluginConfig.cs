@@ -66,13 +66,13 @@ internal sealed class PluginConfig
     internal static PluginConfig Bind(ConfigFile config)
     {
         return new PluginConfig(
-            config.Bind("Diagnostics", "Enabled", true, "Ativa logs de diagnóstico do plugin."),
-            config.Bind("Diagnostics", "SnapshotIntervalSeconds", 5.0f, "Intervalo entre snapshots de cena, câmera, jogadores e entradas."),
+            config.Bind("Diagnostics", "Enabled", false, "Ativa snapshots técnicos de cena, câmera, jogadores e inputs. Mantenha desligado durante o uso normal."),
+            config.Bind("Diagnostics", "SnapshotIntervalSeconds", 5.0f, "Intervalo entre snapshots técnicos. Pode causar pequenas pausas por executar inspeções na thread principal."),
             config.Bind("Diagnostics", "MaximumSnapshotsPerScene", 36, "Limite de snapshots automáticos por cena para evitar excesso de log."),
-            config.Bind("Diagnostics", "LogTypeInventoryOnStartup", false, "Registra o inventário amplo de tipos. Desligado por padrão após o primeiro levantamento."),
-            config.Bind("Diagnostics", "LogAllCamerasEverySnapshot", false, "Registra todas as câmeras em todos os snapshots. Por padrão, o inventário completo ocorre apenas uma vez por cena."),
+            config.Bind("Diagnostics", "LogTypeInventoryOnStartup", false, "Registra o inventário amplo de tipos. Use somente em diagnóstico controlado."),
+            config.Bind("Diagnostics", "LogAllCamerasEverySnapshot", false, "Registra todas as câmeras em todos os snapshots. Pode aumentar o custo da coleta."),
             config.Bind("Diagnostics", "LogGenericPlayerCandidates", false, "Registra a busca heurística ampla por objetos relacionados a jogadores. Pode gerar milhares de linhas."),
-            config.Bind("Diagnostics", "LogFocusedRuntimeState", true, "Registra jogadores reais, câmera principal, slots COTLMP e atribuições Rewired."),
+            config.Bind("Diagnostics", "LogFocusedRuntimeState", true, "Registra jogadores reais, câmera principal, slots COTLMP e atribuições Rewired quando o diagnóstico estiver habilitado."),
             config.Bind("Interaction Recorder", "Enabled", false, "Ativa o gravador focal de plantio, seguidores, diálogos e câmera na base."),
             config.Bind("Interaction Recorder", "IntervalSeconds", 0.50f, "Intervalo entre pequenos lotes de inspeção. Os alvos focais são renovados a cada três segundos."),
             config.Bind("Interaction Recorder", "Keywords", "seed,plant,farm,crop,follower,dialog,conversation,bless,thought,mind", "Termos adicionais aplicados ao nome do tipo. Interações genéricas são deliberadamente ignoradas."),
