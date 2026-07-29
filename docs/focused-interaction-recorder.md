@@ -1,66 +1,88 @@
-# Focused Interaction Recorder 0.4.2
+# Focused interaction recorder
 
 ## Objetivo
 
-Capturar somente os estados necessários para diagnosticar os dois problemas prioritários da base:
+Capturar somente os estados necessários para diagnosticar plantio simultâneo, interações com seguidores, diálogos e alterações de câmera, sem manter varreduras amplas durante o uso normal do jogo.
 
-1. seleção simultânea de sementes;
-2. interação com seguidores sem bloquear os demais jogadores.
+## Coletores separados
 
-O gravador não modifica gameplay, input, câmera, menus ou saves.
+O Base Freedom possui dois coletores independentes:
 
-## Seleção de alvos
+1. `Runtime Diagnostics`: snapshots gerais de cena, câmeras, jogadores, COTLMP e Rewired.
+2. `Interaction Recorder`: estados focais de plantio, seguidores, conversas, menus e câmera na base.
 
-Os componentes são classificados em cinco categorias:
+Ambos ficam desativados por padrão. O diagnóstico geral pode causar pequenas pausas periódicas porque inspeciona objetos Unity na thread principal. Ele deve permanecer desligado fora de sessões técnicas controladas.
 
-- `Farming`: sementes, plantio, cultivos, terrenos e `PlayerFarming`;
-- `Follower`: seguidores, bênção, pensamentos, lealdade e comandos;
-- `Conversation`: diálogos, conversas, escolhas e menus;
-- `Camera`: `CameraFollowTarget` e `SimpleSetCamera`;
-- `Extra`: termos adicionais configurados manualmente.
+## Configuração segura padrão
 
-Interações genéricas não entram automaticamente no conjunto focal.
+```powershell
+.\tools\configure-runtime-diagnostics.ps1 `
+  -GamePath "C:\Games\Instalados\Cult of the Lamb" `
+  -Enabled $false
 
-O conjunto é renovado a cada três segundos. Com o limite padrão de 120 componentes, a reserva inicial é:
+.\tools\configure-interaction-recorder.ps1 `
+  -GamePath "C:\Games\Instalados\Cult of the Lamb" `
+  -Enabled $false
+```
 
-- 30% para plantio;
-- 30% para seguidores;
-- 25% para conversas e menus;
-- 10% para câmera;
-- 5% para termos extras.
+## Habilitar somente o gravador focal
 
-Vagas não utilizadas por uma categoria são preenchidas pelos demais candidatos mais relevantes.
+Com o jogo fechado:
 
-## Segurança de desempenho
+```powershell
+.\tools\configure-runtime-diagnostics.ps1 `
+  -GamePath "C:\Games\Instalados\Cult of the Lamb" `
+  -Enabled $false
 
-- gravador desativado por padrão;
-- atuação somente em cenas `Base Biome*`;
-- no máximo 32 componentes inspecionados por ciclo;
-- intervalo padrão de 0,5 segundo;
-- no máximo 20 mudanças detalhadas por ciclo;
-- somente campos em cache são lidos; propriedades não são executadas.
+.\tools\configure-interaction-recorder.ps1 `
+  -GamePath "C:\Games\Instalados\Cult of the Lamb" `
+  -Enabled $true
+```
 
-## Protocolo de validação
+## Sessão reproduzível
 
-1. Compilar e instalar a versão `0.4.2` com o gravador desativado.
-2. Abrir a base e confirmar FPS normal.
-3. Fechar o jogo e ativar o gravador pelo script.
-4. Em uma única sessão:
-   - abrir o seletor de sementes com o jogador 1;
-   - abrir o seletor com o jogador 2 enquanto o primeiro estiver aberto;
-   - confirmar e cancelar seleções;
-   - conversar com um seguidor;
-   - executar bênção;
-   - executar leitura de pensamentos;
-   - tentar movimentar o outro jogador durante cada interação.
-5. Fechar o jogo, exportar o diagnóstico e desativar o gravador.
+Na mesma execução:
 
-## Evidências esperadas
+1. Confirmar que o FPS e o frame pacing estão normais.
+2. Entrar na base com dois jogadores.
+3. Abrir o seletor de sementes com o jogador 1.
+4. Enquanto ele estiver aberto, tentar abrir o plantio com o jogador 2.
+5. Confirmar e cancelar seleções com ambos.
+6. Falar com um seguidor.
+7. Executar bênção.
+8. Executar leitura de pensamentos.
+9. Durante o diálogo, tentar movimentar e interagir com o segundo jogador.
+10. Fechar o jogo normalmente.
 
-O arquivo exportado deve conter:
+## Exportação
 
-- `TARGET_TYPE` com tipos de plantio, seguidores, menus e câmera;
-- `TARGET_SET` com contagem equilibrada entre categorias;
-- `OBJECT_CHANGED` durante abertura, troca, confirmação e fechamento dos menus;
-- alterações de `CameraFollowTarget` durante conversas com seguidores;
-- ausência de ciclos massivos de alterações ou perda perceptível de FPS.
+```powershell
+.\tools\export-interaction-diagnostics.ps1 `
+  -GamePath "C:\Games\Instalados\Cult of the Lamb"
+```
+
+Arquivo gerado:
+
+```text
+diagnostics-local\interaction-session-latest.txt
+```
+
+## Encerramento obrigatório
+
+Após exportar:
+
+```powershell
+.\tools\configure-interaction-recorder.ps1 `
+  -GamePath "C:\Games\Instalados\Cult of the Lamb" `
+  -Enabled $false
+```
+
+## Sinais esperados no log 0.4.3
+
+- `TARGET_SET`: quantidade selecionada por categoria;
+- `TARGET_TYPE`: tipos efetivamente monitorados;
+- `TARGET_ADDED` e `TARGET_EVICTED`: renovação dinâmica do conjunto focal;
+- `OBJECT_CHANGED`: mudança observada em um componente focal;
+- `CAPTURE`: resumo do lote de inspeção.
+
+O conjunto focal reserva capacidade para plantio, seguidores, conversas/menus e câmera. Interações genéricas não devem ocupar as vagas prioritárias.
