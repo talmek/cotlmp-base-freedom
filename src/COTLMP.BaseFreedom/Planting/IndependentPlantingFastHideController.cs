@@ -75,11 +75,18 @@ internal sealed class IndependentPlantingFastHideController : IDisposable
                 method.GetParameters().Length == 1 &&
                 method.GetParameters()[0].ParameterType == typeof(bool));
 
+        MethodInfo? onDestroyMethod = _selectorType
+            .GetMethods(InstanceFlags)
+            .FirstOrDefault(method =>
+                string.Equals(method.Name, "OnDestroy", StringComparison.Ordinal) &&
+                method.GetParameters().Length == 0);
+
         if (_selectorOverlaysField == null ||
             _selectorOwnerField == null ||
             _selectorParamsField == null ||
             _selectorIsHidingProperty == null ||
-            hideMethod == null)
+            hideMethod == null ||
+            onDestroyMethod == null)
         {
             _log.LogWarning(
                 "[BF-PLANT-HIDE] O contrato refletido do fechamento mudou. " +
@@ -96,10 +103,16 @@ internal sealed class IndependentPlantingFastHideController : IDisposable
                     typeof(IndependentPlantingFastHideController),
                     nameof(HidePrefix)));
 
+            _harmony.Patch(
+                onDestroyMethod,
+                prefix: new HarmonyMethod(
+                    typeof(IndependentPlantingFastHideController),
+                    nameof(SelectorOnDestroyPrefix)));
+
             _started = true;
             _log.LogInfo(
                 "[BF-PLANT-HIDE] STARTED mode=immediate-for-two-owner-session " +
-                "fallback=original-animation");
+                "cleanup=selector-destroy fallback=original-animation");
         }
         catch (Exception exception)
         {
@@ -146,6 +159,17 @@ internal sealed class IndependentPlantingFastHideController : IDisposable
             $"[BF-PLANT-HIDE] FORCE_IMMEDIATE selector={FormatUnityObject(__instance)} " +
             $"context={Sanitize(context)} activeOwners={activeOwners.ToString(CultureInfo.InvariantCulture)} " +
             "reason=selector-belonged-to-two-owner-session");
+    }
+
+    private static void SelectorOnDestroyPrefix(object __instance)
+    {
+        IndependentPlantingFastHideController? active = _active;
+        if (active == null)
+        {
+            return;
+        }
+
+        active._twoOwnerSessionSelectors.Remove(GetObjectId(__instance));
     }
 
     private bool ShouldUseImmediateHide(
