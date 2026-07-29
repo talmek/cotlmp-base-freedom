@@ -4,12 +4,20 @@ on:
   pull_request:
     paths:
       - 'tools/**'
+      - 'src/COTLMP.BaseFreedom/Diagnostics/InteractionRecorder.cs'
+      - 'src/COTLMP.BaseFreedom/Plugin.cs'
+      - 'src/COTLMP.BaseFreedom/PluginConfig.cs'
+      - 'src/COTLMP.BaseFreedom/COTLMP.BaseFreedom.csproj'
       - '.github/workflows/analysis-tools.yml'
   push:
     branches:
       - main
     paths:
       - 'tools/**'
+      - 'src/COTLMP.BaseFreedom/Diagnostics/InteractionRecorder.cs'
+      - 'src/COTLMP.BaseFreedom/Plugin.cs'
+      - 'src/COTLMP.BaseFreedom/PluginConfig.cs'
+      - 'src/COTLMP.BaseFreedom/COTLMP.BaseFreedom.csproj'
       - '.github/workflows/analysis-tools.yml'
 
 jobs:
@@ -24,6 +32,9 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
+
+      - name: Compile focused interaction recorder
+        run: dotnet build tools/InteractionRecorderSyntaxCheck/InteractionRecorderSyntaxCheck.csproj --configuration Release
 
       - name: Build metadata extractor
         run: dotnet build tools/GameKnowledgeExtractor/GameKnowledgeExtractor.csproj --configuration Release
