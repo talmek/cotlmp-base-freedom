@@ -14,7 +14,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "com.kauay.cotlmp.basefreedom";
     public const string PluginName = "COTLMP Base Freedom";
-    public const string PluginVersion = "0.8.2";
+    public const string PluginVersion = "0.9.0";
 
     internal static ManualLogSource Log { get; private set; } = null!;
     internal static PluginConfig Settings { get; private set; } = null!;
@@ -28,6 +28,7 @@ public sealed class Plugin : BaseUnityPlugin
     private IndependentPlantingLayoutController? _independentPlantingLayoutController;
     private FollowerInteractionRuntimeController? _followerInteractionRuntimeController;
     private IndependentFollowerInteractionController? _independentFollowerInteractionController;
+    private FollowerInteractionConcurrencyController? _followerInteractionConcurrencyController;
     private FollowerInteractionWheelLayoutController? _followerInteractionWheelLayoutController;
     private BaseCameraZoomController? _baseCameraZoomController;
 
@@ -74,6 +75,12 @@ public sealed class Plugin : BaseUnityPlugin
                 Log,
                 Settings);
             _independentFollowerInteractionController.Start();
+
+            _followerInteractionConcurrencyController = new FollowerInteractionConcurrencyController(
+                _harmony,
+                Log,
+                Settings);
+            _followerInteractionConcurrencyController.Start();
 
             _followerInteractionWheelLayoutController = new FollowerInteractionWheelLayoutController(
                 Log,
@@ -124,6 +131,9 @@ public sealed class Plugin : BaseUnityPlugin
 
             _followerInteractionWheelLayoutController?.Dispose();
             _followerInteractionWheelLayoutController = null;
+
+            _followerInteractionConcurrencyController?.Dispose();
+            _followerInteractionConcurrencyController = null;
 
             _independentFollowerInteractionController?.Dispose();
             _independentFollowerInteractionController = null;
