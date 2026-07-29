@@ -66,7 +66,8 @@ When two distinct players have planting or fertiliser selectors active:
 2. when either selector calls `UIMenuBase.Hide(false)`, the existing `immediate` argument is changed to `true`;
 3. the original `UIMenuBase.Hide` method still executes and retains its callbacks, state restoration and destruction;
 4. the expensive DOTween exit animation is bypassed only for selectors that belonged to that two-owner session;
-5. unrelated menus and normal single-selector sessions keep the original animation.
+5. unrelated menus and normal single-selector sessions keep the original animation;
+6. eligibility is removed on hide or selector destruction.
 
 Expected startup log:
 
