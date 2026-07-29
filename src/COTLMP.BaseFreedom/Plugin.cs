@@ -3,6 +3,7 @@ using BepInEx;
 using BepInEx.Logging;
 using COTLMP.BaseFreedom.Camera;
 using COTLMP.BaseFreedom.Diagnostics;
+using COTLMP.BaseFreedom.Followers;
 using COTLMP.BaseFreedom.Planting;
 using HarmonyLib;
 
@@ -13,7 +14,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "com.kauay.cotlmp.basefreedom";
     public const string PluginName = "COTLMP Base Freedom";
-    public const string PluginVersion = "0.6.0";
+    public const string PluginVersion = "0.7.0";
 
     internal static ManualLogSource Log { get; private set; } = null!;
     internal static PluginConfig Settings { get; private set; } = null!;
@@ -25,6 +26,7 @@ public sealed class Plugin : BaseUnityPlugin
     private IndependentPlantingController? _independentPlantingController;
     private IndependentPlantingNavigationControllerV2? _independentPlantingNavigationController;
     private IndependentPlantingLayoutController? _independentPlantingLayoutController;
+    private IndependentFollowerInteractionController? _independentFollowerInteractionController;
     private BaseCameraZoomController? _baseCameraZoomController;
 
     private void Awake()
@@ -56,6 +58,15 @@ public sealed class Plugin : BaseUnityPlugin
             _independentPlantingLayoutController.Start();
         }
 
+        if (Settings.IndependentFollowerInteractionsEnabled.Value)
+        {
+            _independentFollowerInteractionController = new IndependentFollowerInteractionController(
+                _harmony,
+                Log,
+                Settings);
+            _independentFollowerInteractionController.Start();
+        }
+
         if (Settings.DiagnosticsEnabled.Value)
         {
             _runtimeDiagnostics = new RuntimeDiagnostics(Log, Settings);
@@ -79,6 +90,7 @@ public sealed class Plugin : BaseUnityPlugin
         _runtimeDiagnostics?.Tick();
         _interactionRecorder?.Tick();
         _independentPlantingController?.Tick();
+        _independentFollowerInteractionController?.Tick();
     }
 
     private void LateUpdate()
@@ -93,6 +105,9 @@ public sealed class Plugin : BaseUnityPlugin
         {
             _baseCameraZoomController?.Dispose();
             _baseCameraZoomController = null;
+
+            _independentFollowerInteractionController?.Dispose();
+            _independentFollowerInteractionController = null;
 
             _independentPlantingLayoutController?.Dispose();
             _independentPlantingLayoutController = null;
