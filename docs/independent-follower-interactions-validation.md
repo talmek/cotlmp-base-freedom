@@ -8,6 +8,8 @@ The local path is now selected from the exact command tree and active branch, no
 
 Routine states covered include sleeping, child, zombie, dissenter, ill, old, drunk, scared, mutated, snowman, Poet, FluteLover, Spy and unique followers when their current interaction is not a progression sequence.
 
+This is the first meaningful gameplay checkpoint after the complete static scope review. No additional decompiled-source export is required before this test.
+
 ## Expected local behavior
 
 For an eligible interaction:
