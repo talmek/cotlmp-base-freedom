@@ -67,7 +67,7 @@ foreach ($file in $managedFiles) {
     $null = Copy-ReferenceFile -SourceDirectory $managedSource -TargetDirectory $managedTarget -FileName $file -Optional:$optional
 }
 
-$harmonyCopied = Copy-ReferenceFile `
+$null = Copy-ReferenceFile `
     -SourceDirectory $bepInExSource `
     -TargetDirectory $bepInExTarget `
     -FileName '0Harmony.dll'
@@ -80,7 +80,7 @@ if (Test-Path -LiteralPath $bepInEx5Path) {
     $null = Copy-ReferenceFile -SourceDirectory $bepInExSource -TargetDirectory $bepInExTarget -FileName 'BepInEx.dll'
     $detectedBepInEx = 'BepInEx 5 / monolithic assembly'
 }
-elif ((Test-Path -LiteralPath $bepInEx6CorePath) -and (Test-Path -LiteralPath $bepInEx6UnityPath)) {
+elseif ((Test-Path -LiteralPath $bepInEx6CorePath) -and (Test-Path -LiteralPath $bepInEx6UnityPath)) {
     $null = Copy-ReferenceFile -SourceDirectory $bepInExSource -TargetDirectory $bepInExTarget -FileName 'BepInEx.Core.dll'
     $null = Copy-ReferenceFile -SourceDirectory $bepInExSource -TargetDirectory $bepInExTarget -FileName 'BepInEx.Unity.Mono.dll'
     $detectedBepInEx = 'BepInEx 6 / split assemblies'
