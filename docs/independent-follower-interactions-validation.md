@@ -1,161 +1,135 @@
-# Independent follower interactions — 0.8.0 validation
+# Independent follower interactions — 0.8.2 validation
 
 ## Scope
 
-Validate the consolidated local-follower implementation for two-player base gameplay.
+Validate the comprehensive local-follower milestone for two-player base gameplay after the camera, tutorial eligibility and wheel-layout corrections.
 
-The local path is now selected from the exact command tree and active branch, not from broad exclusions by follower trait, cursed state or unique identity.
-
-Routine states covered include sleeping, child, zombie, dissenter, ill, old, drunk, scared, mutated, snowman, Poet, FluteLover, Spy and unique followers when their current interaction is not a progression sequence.
-
-This is the first meaningful gameplay checkpoint after the complete static scope review. No additional decompiled-source export is required before this test.
+This checkpoint covers one local follower interaction at a time. A second simultaneous follower interaction remains deliberately blocked until per-owner radial navigation is implemented.
 
 ## Expected local behavior
 
-For an eligible interaction:
+For an eligible follower interaction:
 
-- the original gameplay and save callbacks remain intact;
-- the wheel belongs to the initiating `PlayerFarming`;
-- the wheel is compact and follows the initiator;
-- simulation pause, global player-state changes, HUD hiding and cinematic camera operations are suppressed;
-- the shared Base Freedom camera keeps both players framed;
-- the non-owner can move and perform safe collection/harvest interactions;
-- short text uses the original localized speech bubble without waiting for the camera;
-- long routine commands remain locally owned until their original `Close` finishes;
-- only one follower interaction is local at a time in this checkpoint.
+- the original command callbacks remain responsible for gameplay and save mutations;
+- the command wheel belongs to the initiating `PlayerFarming`;
+- the wheel is scaled and follows the initiator's on-screen head position;
+- camera pan or zoom caused by the other player also moves the wheel so it remains attached to the initiator;
+- the wheel is clamped inside the canvas bounds;
+- the normal interaction path does not pause the simulation;
+- the HUD and letterbox remain visible/unchanged;
+- cinematic camera offset, target replacement and depth-of-field changes are suppressed;
+- the Base Freedom shared camera continues framing both players;
+- the other player can continue moving and may use safe collect/harvest/resource interactions;
+- short follower dialogue uses the original speech bubble with no letterbox or camera control.
 
-## Expected original fallback
+## Contextual command scope
 
-The original global path must remain active for:
+The local wheel accepts every command in the current validated command matrix, including routine work, sleep, food, drink, gifts, necklaces, animals, Bless, Intimidate, Dance, Romance, Pet, Cuddle, Bully, Reassure and Surveillance.
 
-- active follower quests and `GetPlayerAttention` story/onboarding complaints;
-- tutorials;
-- level-up;
-- lightning protection;
-- floating / collection of Sin;
-- first injured or first old-age explanatory dialogue;
-- Spy catch while leaving the cult;
-- Poet reward sequence;
-- unique-follower `GiveLeaderItem` progression;
-- any command unknown to the validated policy.
+The original path is preserved for concrete progression or scripted branches such as quests, directed follower conversations, level-up, `GiveLeaderItem`, Sin, lightning and unknown future commands.
 
-## Installation
+`DataManager.InTutorial` is advisory only; concrete tutorial objectives and scripted branches remain protected.
+
+## Safety setup
 
 With the game closed:
 
 ```powershell
-git switch agent/independent-follower-interactions
-git pull
-
-.\tools\configure-independent-follower-interactions.ps1 `
+.\tools\configure-runtime-diagnostics.ps1 `
   -GamePath "C:\Games\Instalados\Cult of the Lamb" `
   -Enabled $false
 
-.\tools\build-release.ps1
+.\tools\configure-interaction-recorder.ps1 `
+  -GamePath "C:\Games\Instalados\Cult of the Lamb" `
+  -Enabled $false
 
-.\tools\install-local.ps1 `
-  -GamePath "C:\Games\Instalados\Cult of the Lamb"
+.\tools\configure-independent-planting.ps1 `
+  -GamePath "C:\Games\Instalados\Cult of the Lamb" `
+  -Enabled $true
 
 .\tools\configure-independent-follower-interactions.ps1 `
   -GamePath "C:\Games\Instalados\Cult of the Lamb" `
   -Enabled $true
 ```
 
-Keep runtime diagnostics and the interaction recorder disabled. Independent planting may remain enabled.
+## Focused checkpoint
 
-## Consolidated checkpoint
+### A. Wheel ownership and tracking
 
-### A. Sleeping and awake
+1. Place both players in the base.
+2. Player 1 interacts with an eligible follower.
+3. Confirm that the wheel appears above Player 1 instead of at the screen center.
+4. Keep Player 1 stationary and move Player 2 far enough to pan or zoom the shared camera.
+5. Confirm that the wheel continues following Player 1's on-screen position.
+6. Move Player 2 in the opposite direction and repeat.
+7. Cancel using Player 1.
+8. Confirm that the wheel disappears and both player/follower states recover.
 
-1. Interact with a sleeping follower.
-2. Confirm that `WakeUp` appears in the local wheel.
-3. Move Player 2 while the wheel is open.
-4. Cancel once, then reopen and execute `WakeUp`.
-5. Repeat open/cancel with an awake follower.
+### B. Symmetry
 
-### B. Routine command and long animation
+1. Repeat the same test with Player 2 as initiator.
+2. Confirm that the wheel follows Player 2 and only Player 2 operates it.
+3. Move Player 1 to force camera reframing.
 
-1. Execute a work assignment.
-2. Execute one available animation command such as Bless, Intimidate, Dance, Pet, Cuddle, Bully or Reassure.
-3. During the full animation, move Player 2 and separate the players enough to exercise shared-camera framing.
-4. Confirm that the local session remains active until the command finishes and that both actors are released afterward.
+### C. Command lifecycle
 
-### C. Contextual follower
+1. Execute one normal worker command.
+2. Execute one longer action such as Bless, Intimidate, Dance, Pet or Cuddle.
+3. Keep the non-owner player moving throughout the action.
+4. Confirm that the follower result and cleanup remain correct.
 
-Test at least one available contextual follower:
+### D. Read thoughts
 
-- child;
-- ill or old;
-- dissenter;
-- scared or terrified;
-- zombie or mutated;
-- snowman;
-- Poet or FluteLover;
-- Spy not currently leaving the cult;
-- unique follower without an active secret-item command.
+1. Select Surveillance / read thoughts.
+2. Confirm that dialogue appears without cinematic camera control.
+3. Move the non-owner player during the text.
+4. Advance and close the text using only the initiating controller.
 
-Expected: its contextual command tree opens locally without zooming or freezing Player 2.
+### E. Progression fallback
 
-### D. Surveillance / follower summary
+Test one follower with an obvious quest, level-up or scripted indicator.
 
-1. Select Surveillance.
-2. Confirm that camera offset and HUD hiding are not applied globally.
-3. Keep Player 2 moving while the summary is open.
-4. Close the summary and confirm that the initiating player and follower are released correctly.
+Expected result: only that specific interaction uses the original cinematic/global path.
 
-### E. Short dialogue
+## Simultaneous follower interactions
 
-Trigger one routine command that displays a short refusal or status response, such as no available work, illness, hunger or weather restriction.
+Do not treat simultaneous follower wheels as supported in 0.8.2. The existing ownership guard blocks the second interaction intentionally.
 
-Expected:
-
-- localized speech bubble appears without letterbox;
-- the text does not wait for the shared camera to stop;
-- Player 2 remains free;
-- the shared camera does not enter conversation zoom.
-
-### F. Explicit fallback
-
-Test one available quest, tutorial or level-up interaction.
-
-Expected: `[BF-FOLLOWER] ORIGINAL_PATH` is logged and the original cinematic/global behavior is preserved for that interaction.
+Reason: the game exposes one global radial navigator. Supporting two wheels requires a dedicated per-owner radial navigation layer analogous to independent planting. Removing the guard without that navigator would cause input crossover or an inaccessible wheel.
 
 ## Stop conditions
 
-Stop immediately if:
+Stop the session immediately if any of these occur:
 
-- the camera remains stuck after closing;
-- Player 2 permanently loses movement;
-- a follower remains in manual control;
-- a wheel, summary or speech bubble remains orphaned;
-- the wrong controller owns the UI;
-- a routine command changes the wrong follower;
-- a quest, tutorial or level-up is incorrectly routed to the local path;
+- the wheel remains centered or does not follow its owner;
+- the wheel exits the visible canvas;
+- the shared camera loses one player or remains stuck after closing;
+- the non-owner becomes permanently inactive;
+- the follower remains in manual control after closing;
+- the wheel receives input from the wrong controller;
+- a menu or speech bubble remains orphaned;
 - a Base Freedom exception is logged.
 
-## Expected markers
+## Expected log markers
 
 Startup:
 
 ```text
-Carregando COTLMP Base Freedom v0.8.0.
-[BF-FOLLOWER] ROUTINE_SCOPE safeCommands=...
-[BF-FOLLOWER] ELIGIBILITY_PATCHED mode=exact-original-branch-matrix
-[BF-FOLLOWER] RUNTIME_SCOPE_STARTED patched=...
+Carregando COTLMP Base Freedom v0.8.2.
+[BF-FOLLOWER] TUTORIAL_SCOPE globalFlag=advisory
 [BF-FOLLOWER] STARTED
+[BF-FOLLOWER-LAYOUT] STARTED mode=owner-head-screen-to-canvas phase=late-update
 ```
 
-Local path:
+Eligible interaction:
 
 ```text
 [BF-FOLLOWER] LOCAL_BEGIN
-[BF-FOLLOWER] COMMAND_FILTER
 [BF-FOLLOWER] WHEEL_LOCAL
-[BF-FOLLOWER] SUPPRESS_GLOBAL
-[BF-FOLLOWER] LOCAL_END
+[BF-FOLLOWER-LAYOUT] BOUND owner=... wheel=... mode=screen-to-parent-local
 ```
 
-Short dialogue:
+Local dialogue:
 
 ```text
 [BF-FOLLOWER] DIALOG_LOCAL_BEGIN
@@ -168,17 +142,37 @@ Fallback:
 [BF-FOLLOWER] ORIGINAL_PATH ... reason=...
 ```
 
-## Export and rollback
+Cleanup:
+
+```text
+[BF-FOLLOWER] LOCAL_END
+```
+
+## Evidence export
 
 After closing the game:
 
 ```powershell
 .\tools\export-interaction-diagnostics.ps1 `
   -GamePath "C:\Games\Instalados\Cult of the Lamb"
+```
 
+The output is:
+
+```text
+diagnostics-local\interaction-session-latest.txt
+```
+
+Export only after the gameplay test; the previously attached file still contained the older 0.8.0 session.
+
+## Rollback
+
+After the controlled session:
+
+```powershell
 .\tools\configure-independent-follower-interactions.ps1 `
   -GamePath "C:\Games\Instalados\Cult of the Lamb" `
   -Enabled $false
 ```
 
-Attach `diagnostics-local\interaction-session-latest.txt` and one short video covering the wheel, a long command and Player 2 movement.
+Independent planting can remain enabled.
