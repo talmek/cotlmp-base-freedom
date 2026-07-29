@@ -105,6 +105,12 @@ The local path is fail-closed:
 - no background-thread Unity work is introduced;
 - no save data is written directly by Base Freedom.
 
+## Static review conclusion
+
+The review covered the interaction entry point, every contextual command group, all current command items, conversation and camera lifecycle, follower summary flow, long command lifetime and cleanup.
+
+The resulting scope is intentionally comprehensive for the current game build. Further expansion should be driven by a concrete new game command or a runtime branch that the matrix reports as unknown, not by repeated category-by-category trial and error.
+
 ## Test scope after static consolidation
 
 One consolidated gameplay checkpoint is sufficient for this implementation:
