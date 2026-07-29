@@ -55,17 +55,30 @@ The original farm-plot callback performs, in sequence:
 6. refreshes crop and watering visuals;
 7. hides the selector.
 
-The current timing does not distinguish which nested operation consumed the one second.
+## Focused static review conclusion
 
-## Decision
+The expanded export contained 41 source files and all manifest hashes were verified.
 
-Do not move Unity/gameplay operations to a worker thread and do not rewrite the callback speculatively.
+The reviewed bodies show:
 
-Before another gameplay test:
+- `InventoryItem.Init` only assigns type and quantity;
+- `Structures_FarmerPlot.PlantSeed` performs small in-memory state updates;
+- `Inventory.ChangeItemQuantity` changes quantity, removes zeroed entries and dispatches inventory events;
+- `UpdateCropImage` and `UpdateWatered` perform Unity visual work but do not contain a synchronous asset load in the immediate callback;
+- `ResourceCustomTarget.Create` performs a synchronous first-use `Resources.Load("Prefabs/Resources/ResourceCustomTarget")` whenever its static prefab field is null, followed by `ObjectPool.Spawn` and visual initialization.
 
-1. inspect the focused decompiled bodies of the confirmation pipeline;
-2. identify addressable loading, synchronous persistence, target creation or whole-inventory refresh work;
-3. implement a narrow mitigation such as prewarming or staged main-thread execution only when supported by those bodies;
-4. retain exact seed consumption and plot ownership semantics.
+The synchronous resource load is the strongest source-supported explanation for a one-time hitch of approximately one second.
 
-The feature remains experimental and disabled by default.
+## Mitigation decision
+
+Version `0.5.4` introduces a narrow prewarm:
+
+1. load the same `ResourceCustomTarget` prefab during Base Freedom startup;
+2. assign it to the same static field consumed by the game;
+3. request a two-object pool for simultaneous planting;
+4. retain the original confirmation callback unchanged;
+5. preserve detailed profiling to identify any residual inventory, audio, pool or visual cost.
+
+No Unity operation is moved to a worker thread and no selection, consumption or plot ownership logic is rewritten.
+
+The feature remains experimental and disabled by default until `0.5.4` is validated locally.
