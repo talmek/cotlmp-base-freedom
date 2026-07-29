@@ -13,7 +13,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "com.kauay.cotlmp.basefreedom";
     public const string PluginName = "COTLMP Base Freedom";
-    public const string PluginVersion = "0.5.1";
+    public const string PluginVersion = "0.5.2";
 
     internal static ManualLogSource Log { get; private set; } = null!;
     internal static PluginConfig Settings { get; private set; } = null!;
@@ -23,7 +23,8 @@ public sealed class Plugin : BaseUnityPlugin
     private InteractionRecorder? _interactionRecorder;
     private TargetedMethodTracer? _targetedMethodTracer;
     private IndependentPlantingController? _independentPlantingController;
-    private IndependentPlantingNavigationController? _independentPlantingNavigationController;
+    private IndependentPlantingNavigationControllerV2? _independentPlantingNavigationController;
+    private IndependentPlantingLayoutController? _independentPlantingLayoutController;
     private BaseCameraZoomController? _baseCameraZoomController;
 
     private void Awake()
@@ -45,11 +46,14 @@ public sealed class Plugin : BaseUnityPlugin
             _independentPlantingController = new IndependentPlantingController(_harmony, Log, Settings);
             _independentPlantingController.Start();
 
-            _independentPlantingNavigationController = new IndependentPlantingNavigationController(
+            _independentPlantingNavigationController = new IndependentPlantingNavigationControllerV2(
                 _harmony,
                 Log,
                 Settings);
             _independentPlantingNavigationController.Start();
+
+            _independentPlantingLayoutController = new IndependentPlantingLayoutController(Log, Settings);
+            _independentPlantingLayoutController.Start();
         }
 
         if (Settings.DiagnosticsEnabled.Value)
@@ -75,12 +79,12 @@ public sealed class Plugin : BaseUnityPlugin
         _runtimeDiagnostics?.Tick();
         _interactionRecorder?.Tick();
         _independentPlantingController?.Tick();
-        _independentPlantingNavigationController?.Tick();
     }
 
     private void LateUpdate()
     {
         _baseCameraZoomController?.Tick();
+        _independentPlantingLayoutController?.Tick();
     }
 
     private void OnDestroy()
@@ -89,6 +93,9 @@ public sealed class Plugin : BaseUnityPlugin
         {
             _baseCameraZoomController?.Dispose();
             _baseCameraZoomController = null;
+
+            _independentPlantingLayoutController?.Dispose();
+            _independentPlantingLayoutController = null;
 
             _independentPlantingNavigationController?.Dispose();
             _independentPlantingNavigationController = null;
