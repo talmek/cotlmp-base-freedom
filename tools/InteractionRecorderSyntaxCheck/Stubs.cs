@@ -1,0 +1,160 @@
+using System;
+
+namespace BepInEx.Logging
+{
+    public sealed class ManualLogSource
+    {
+        public void LogInfo(object data)
+        {
+        }
+
+        public void LogWarning(object data)
+        {
+        }
+    }
+}
+
+namespace COTLMP.BaseFreedom
+{
+    internal sealed class StubConfigEntry<T>
+    {
+        internal T Value { get; set; } = default!;
+    }
+
+    internal sealed class PluginConfig
+    {
+        internal StubConfigEntry<bool> InteractionRecorderEnabled { get; } = new();
+        internal StubConfigEntry<float> InteractionRecorderIntervalSeconds { get; } = new();
+        internal StubConfigEntry<string> InteractionRecorderKeywords { get; } = new();
+        internal StubConfigEntry<int> InteractionRecorderMaximumObjects { get; } = new();
+        internal StubConfigEntry<bool> InteractionRecorderLogMemberValues { get; } = new();
+    }
+}
+
+namespace UnityEngine
+{
+    public class Object
+    {
+        public string name { get; set; } = string.Empty;
+
+        public int GetInstanceID()
+        {
+            return 0;
+        }
+    }
+
+    public class MonoBehaviour : Object
+    {
+        public GameObject gameObject { get; } = new();
+        public bool enabled { get; set; }
+        public Transform transform { get; } = new();
+    }
+
+    public class GameObject : Object
+    {
+        public SceneManagement.Scene scene { get; set; }
+        public bool activeInHierarchy { get; set; }
+    }
+
+    public class Transform : Object
+    {
+        public Transform? parent { get; set; }
+    }
+
+    public static class Resources
+    {
+        public static T[] FindObjectsOfTypeAll<T>()
+        {
+            return Array.Empty<T>();
+        }
+    }
+
+    public static class Time
+    {
+        public static float unscaledTime { get; set; }
+    }
+
+    public static class Mathf
+    {
+        public static float Max(float left, float right)
+        {
+            return Math.Max(left, right);
+        }
+    }
+
+    public struct Vector2
+    {
+        public float x;
+        public float y;
+    }
+
+    public struct Vector3
+    {
+        public float x;
+        public float y;
+        public float z;
+    }
+
+    public struct Quaternion
+    {
+        public float x;
+        public float y;
+        public float z;
+        public float w;
+    }
+}
+
+namespace UnityEngine.SceneManagement
+{
+    public struct Scene : IEquatable<Scene>
+    {
+        public bool isLoaded { get; set; }
+        public string name { get; set; }
+        public int handle { get; set; }
+
+        public bool IsValid()
+        {
+            return true;
+        }
+
+        public bool Equals(Scene other)
+        {
+            return handle == other.handle;
+        }
+
+        public override bool Equals(object? obj)
+        {
+            return obj is Scene other && Equals(other);
+        }
+
+        public override int GetHashCode()
+        {
+            return handle;
+        }
+
+        public static bool operator ==(Scene left, Scene right)
+        {
+            return left.Equals(right);
+        }
+
+        public static bool operator !=(Scene left, Scene right)
+        {
+            return !left.Equals(right);
+        }
+    }
+
+    public static class SceneManager
+    {
+        public static event Action<Scene, Scene>? activeSceneChanged;
+
+        public static Scene GetActiveScene()
+        {
+            return default;
+        }
+
+        public static void RaiseActiveSceneChanged(Scene previous, Scene next)
+        {
+            activeSceneChanged?.Invoke(previous, next);
+        }
+    }
+}
