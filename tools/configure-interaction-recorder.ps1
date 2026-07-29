@@ -10,7 +10,7 @@ param(
     [double]$IntervalSeconds = 0.50,
 
     [ValidateNotNullOrEmpty()]
-    [string]$Keywords = 'seed,plant,farm,follower,interaction,dialog,conversation,menu,camera,zoom,bless,thought,mind',
+    [string]$Keywords = 'seed,plant,farm,crop,follower,dialog,conversation,bless,thought,mind',
 
     [ValidateRange(10, 500)]
     [int]$MaximumObjects = 120,
