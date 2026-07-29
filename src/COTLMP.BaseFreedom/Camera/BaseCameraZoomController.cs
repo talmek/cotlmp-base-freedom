@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
 using BepInEx.Logging;
@@ -15,6 +14,7 @@ internal sealed class BaseCameraZoomController : IDisposable
     private const string CameraControllerTypeName = "CameraFollowTarget";
     private const string MainPlayerName = "PlayerPrefab(Clone)";
     private const string CoopPlayerPrefix = "COOP PLAYER";
+    private const int MaximumCoopPlayerIndex = 4;
 
     private static readonly BindingFlags InstanceFlags =
         BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
@@ -271,29 +271,31 @@ internal sealed class BaseCameraZoomController : IDisposable
 
     private static int CountActivePlayers(Scene activeScene)
     {
-        var playerObjectIds = new HashSet<int>();
+        int count = 0;
 
-        foreach (MonoBehaviour behaviour in Resources.FindObjectsOfTypeAll<MonoBehaviour>())
+        GameObject? mainPlayer = GameObject.Find(MainPlayerName);
+        if (IsActivePlayerInScene(mainPlayer, activeScene))
         {
-            try
-            {
-                if (behaviour == null ||
-                    behaviour.gameObject.scene != activeScene ||
-                    !behaviour.gameObject.activeInHierarchy ||
-                    !IsPlayerRootName(behaviour.gameObject.name))
-                {
-                    continue;
-                }
+            count++;
+        }
 
-                playerObjectIds.Add(behaviour.gameObject.GetInstanceID());
-            }
-            catch
+        for (int playerIndex = 1; playerIndex <= MaximumCoopPlayerIndex; playerIndex++)
+        {
+            GameObject? coopPlayer = GameObject.Find($"{CoopPlayerPrefix}{playerIndex}");
+            if (IsActivePlayerInScene(coopPlayer, activeScene))
             {
-                // Unity objects may be destroyed while the scene is being enumerated.
+                count++;
             }
         }
 
-        return playerObjectIds.Count;
+        return count;
+    }
+
+    private static bool IsActivePlayerInScene(GameObject? playerObject, Scene activeScene)
+    {
+        return playerObject != null &&
+            playerObject.activeInHierarchy &&
+            playerObject.scene == activeScene;
     }
 
     private static bool IsBaseScene(Scene scene)
@@ -301,22 +303,6 @@ internal sealed class BaseCameraZoomController : IDisposable
         return scene.IsValid() &&
             scene.isLoaded &&
             scene.name.StartsWith(BaseScenePrefix, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static bool IsPlayerRootName(string name)
-    {
-        if (string.Equals(name, MainPlayerName, StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        if (!name.StartsWith(CoopPlayerPrefix, StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        string suffix = name.Substring(CoopPlayerPrefix.Length).Trim();
-        return int.TryParse(suffix, NumberStyles.Integer, CultureInfo.InvariantCulture, out _);
     }
 
     private static bool TryReadFloat(FieldInfo field, object instance, out float value)
