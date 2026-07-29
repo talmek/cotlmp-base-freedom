@@ -61,6 +61,7 @@ namespace COTLMP.BaseFreedom
         internal StubConfigEntry<int> InteractionRecorderMaximumObjects { get; } = new();
         internal StubConfigEntry<bool> InteractionRecorderLogMemberValues { get; } = new();
         internal StubConfigEntry<bool> IndependentPlantingEnabled { get; } = new();
+        internal StubConfigEntry<bool> IndependentFollowerInteractionsEnabled { get; } = new();
     }
 }
 
