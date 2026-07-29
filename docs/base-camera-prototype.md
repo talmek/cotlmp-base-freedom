@@ -2,7 +2,7 @@
 
 ## Diagnóstico confirmado
 
-Os testes anteriores confirmaram:
+Os testes confirmaram:
 
 - câmera principal: `Camera/CameraManager/Camera`;
 - controlador: `CameraFollowTarget`;
@@ -15,39 +15,48 @@ O primeiro protótipo `0.3.0` apenas elevava `MaxZoom` para `34.2`. O teste visu
 - a câmera afastava demais nos extremos;
 - depois de atingir `34.2`, permanecia muito distante mesmo quando os jogadores voltavam a ficar próximos.
 
+A versão `0.3.1` substituiu o teto fixo por uma curva dinâmica. O segundo teste confirmou que a abertura e o retorno ficaram corretos, mas a separação máxima observada de `49.53` unidades ainda atingia o teto de `25` e deixava um pequeno corte nas extremidades.
+
+Pela curva atual:
+
+```text
+13 + ((49.53 - 6) × 0.3) = 26.059
+```
+
+O teto padrão foi ajustado de `25` para `26.5`, preservando toda a curva e adicionando apenas uma pequena folga no extremo.
+
 ## Comportamento da versão 0.3.1
 
-A câmera agora calcula continuamente a separação real dos jogadores.
+A câmera calcula continuamente a separação real dos jogadores.
 
 - até a zona neutra, preserva o limite original `MaxZoom = 13`;
 - acima da zona neutra, aumenta o limite proporcionalmente à separação;
 - reduz o limite progressivamente quando os jogadores se aproximam;
-- usa um teto absoluto menor;
+- mantém um teto absoluto controlado;
 - continua deixando o jogo calcular o ponto médio e movimentar a câmera;
 - aplica o ajuste em `LateUpdate`, depois da atualização normal da câmera;
 - restaura os valores originais em câmeras especiais, conversas, saída da base, desativação ou descarregamento.
 
-Configuração padrão:
+Configuração padrão validada:
 
 ```text
 Enabled = true
-MaximumDistance = 25
+MaximumDistance = 26.5
 SeparationDeadZone = 6
 ZoomPerUnit = 0.3
 ZoomOutSpeed = 8
 ZoomInSpeed = 10
 ```
 
-Exemplos aproximados com os dados do teste:
+Exemplos aproximados:
 
 ```text
-Separação efetiva 3  -> MaxZoom alvo 13
-Separação efetiva 10 -> MaxZoom alvo 14.2
-Separação efetiva 26 -> MaxZoom alvo 19
-Separação efetiva 47 -> MaxZoom alvo 25 (teto)
+Separação efetiva 3     -> MaxZoom alvo 13
+Separação efetiva 10    -> MaxZoom alvo 14.2
+Separação efetiva 26    -> MaxZoom alvo 19
+Separação efetiva 47    -> MaxZoom alvo 25.3
+Separação efetiva 49.53 -> MaxZoom alvo 26.059
 ```
-
-Isso substitui o teto fixo de `34.2` do primeiro protótipo.
 
 ## Proteções
 
@@ -58,16 +67,24 @@ Isso substitui o teto fixo de `34.2` do primeiro protótipo.
 - ignora câmeras especiais e estados com `TargetCamera`, `target` ou `DisablePlayerLook` ativos;
 - restaura `MinZoom` e `MaxZoom` originais quando deixa de atuar.
 
-## Atualizar, compilar e instalar
+## Aplicar apenas o ajuste fino
 
-Com o jogo fechado:
+A DLL `0.3.1` já aceita o novo valor. Com o jogo fechado, não é necessário recompilar para testar o teto `26.5`:
 
 ```powershell
 Set-Location -LiteralPath "C:\Users\Kauay Felipe\Desktop\github-cult"
 
-git switch agent/base-camera-prototype
 git pull
 
+.\tools\configure-camera-prototype.ps1 `
+  -GamePath "C:\Games\Instalados\Cult of the Lamb"
+```
+
+O script substitui a seção `[Base Camera]` e cria um backup `.bak`.
+
+## Compilar e instalar do zero
+
+```powershell
 .\tools\build-release.ps1
 
 .\tools\install-local.ps1 `
@@ -80,42 +97,23 @@ A DLL deve carregar como:
 COTLMP Base Freedom 0.3.1
 ```
 
-## Configurar
-
-```powershell
-.\tools\configure-camera-prototype.ps1 `
-  -GamePath "C:\Games\Instalados\Cult of the Lamb"
-```
-
-O script substitui a seção antiga `[Base Camera]`, remove as chaves do protótipo `0.3.0` e cria um backup `.bak`.
-
-Para desativar:
-
-```powershell
-.\tools\configure-camera-prototype.ps1 `
-  -GamePath "C:\Games\Instalados\Cult of the Lamb" `
-  -Enabled $false
-```
-
-## Roteiro de teste
+## Roteiro de validação final
 
 1. Entre na base com um jogador.
 2. Adicione o segundo jogador.
 3. Mantenha os dois próximos por alguns segundos.
-4. Afaste-os lentamente.
-5. Pare em uma separação intermediária.
-6. Continue até os extremos.
-7. Volte lentamente ao centro.
+4. Afaste-os lentamente até os extremos opostos.
+5. Confirme que os dois permanecem integralmente visíveis com pequena margem.
+6. Volte lentamente ao centro.
+7. Confirme que o zoom retorna progressivamente ao enquadramento original.
 8. Abra e feche o menu cooperativo.
 9. Feche o jogo normalmente.
-
-O comportamento esperado é um zoom contínuo, sem salto para `34.2`, com retorno gradual ao enquadramento original.
 
 ## Evidências no log
 
 ```text
 [BF-CAMERA] DYNAMIC_BOUND ... originalMinZoom=11 originalMaxZoom=13
-[BF-CAMERA] DYNAMIC_ZOOM players=2 spreadX=... spreadY=... targetMaxZoom=... appliedMaxZoom=...
+[BF-CAMERA] DYNAMIC_ZOOM players=2 spreadX=... spreadY=... targetMaxZoom=... appliedMaxZoom=... cap=26.5
 [BF-CAMERA] DYNAMIC_RESTORED reason=... minZoom=11 maxZoom=13
 ```
 
