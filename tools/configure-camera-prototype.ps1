@@ -7,7 +7,7 @@ param(
     [bool]$Enabled = $true,
 
     [ValidateRange(13.0, 60.0)]
-    [double]$MaximumDistance = 25.0,
+    [double]$MaximumDistance = 26.5,
 
     [ValidateRange(0.0, 30.0)]
     [double]$SeparationDeadZone = 6.0,
@@ -125,4 +125,4 @@ Write-Host "MaximumDistance: $maximumDistanceValue"
 Write-Host "SeparationDeadZone: $deadZoneValue"
 Write-Host "ZoomPerUnit: $zoomPerUnitValue"
 Write-Host "ZoomOutSpeed: $zoomOutSpeedValue"
-Write-Host "ZoomInSpeed: $zoomInSpeedValue"
+Write-Host "ZoomInSpeed: $zoomInSpeedValue"}
