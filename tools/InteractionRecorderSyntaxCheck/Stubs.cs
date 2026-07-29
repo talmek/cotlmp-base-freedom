@@ -115,6 +115,11 @@ namespace UnityEngine
         {
             return point;
         }
+
+        public bool IsChildOf(Transform parentTransform)
+        {
+            return false;
+        }
     }
 
     public class RectTransform : Transform
@@ -135,9 +140,16 @@ namespace UnityEngine
 
     public class Canvas : Component
     {
+        public static event Action? willRenderCanvases;
+
         public RenderMode renderMode { get; set; }
         public Camera? worldCamera { get; set; }
         public float scaleFactor { get; set; } = 1.0f;
+
+        public static void RaiseWillRenderCanvases()
+        {
+            willRenderCanvases?.Invoke();
+        }
     }
 
     public enum RenderMode
