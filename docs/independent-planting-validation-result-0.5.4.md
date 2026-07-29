@@ -76,16 +76,16 @@ The same session ended with DOTween safe-mode reports for missing targets, reinf
 
 Add a narrow Harmony prefix to `UIMenuBase.Hide(bool)`:
 
-- apply only when the instance is a `Plant` or `AddFertiliser` selector;
-- require at least two distinct active selector owners;
-- change only the existing `immediate` argument from `false` to `true`;
+- detect `Plant` and `AddFertiliser` selectors;
+- when two distinct owners are active, mark both selectors as members of the concurrent session;
+- force `immediate=true` when either marked selector closes, including the second selector after the first one has disappeared;
 - retain the original `UIMenuBase.Hide` implementation, callbacks, player-state restoration and selector destruction;
-- preserve the normal animation for unrelated menus and fallback scenarios.
+- preserve the normal animation for unrelated menus and sessions that never became concurrent.
 
 Expected log:
 
 ```text
-[BF-PLANT-HIDE] FORCE_IMMEDIATE ... activeOwners=2
+[BF-PLANT-HIDE] FORCE_IMMEDIATE ... reason=selector-belonged-to-two-owner-session
 ```
 
 The detailed profiler remains enabled for the next controlled session so the new `UIMenuBase.Hide` duration can be compared directly with `1066.913 ms` and `558.120 ms`.
