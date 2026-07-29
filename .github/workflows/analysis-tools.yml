@@ -1,0 +1,53 @@
+name: Analysis tools validation
+
+on:
+  pull_request:
+    paths:
+      - 'tools/**'
+      - '.github/workflows/analysis-tools.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'tools/**'
+      - '.github/workflows/analysis-tools.yml'
+
+jobs:
+  validate-analysis-tools:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build metadata extractor
+        run: dotnet build tools/GameKnowledgeExtractor/GameKnowledgeExtractor.csproj --configuration Release
+
+      - name: Parse PowerShell scripts
+        shell: pwsh
+        run: |
+          $failed = $false
+          Get-ChildItem -LiteralPath tools -Recurse -File -Filter '*.ps1' | ForEach-Object {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile(
+              $_.FullName,
+              [ref]$tokens,
+              [ref]$errors
+            ) | Out-Null
+
+            if ($errors.Count -gt 0) {
+              $failed = $true
+              Write-Error "PowerShell syntax errors in $($_.FullName):"
+              $errors | ForEach-Object { Write-Error $_.Message }
+            }
+          }
+
+          if ($failed) {
+            exit 1
+          }
