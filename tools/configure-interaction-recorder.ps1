@@ -4,16 +4,16 @@ param(
     [ValidateNotNullOrEmpty()]
     [string]$GamePath,
 
-    [bool]$Enabled = $true,
+    [bool]$Enabled = $false,
 
-    [ValidateRange(0.10, 10.0)]
-    [double]$IntervalSeconds = 0.25,
+    [ValidateRange(0.25, 10.0)]
+    [double]$IntervalSeconds = 0.50,
 
     [ValidateNotNullOrEmpty()]
     [string]$Keywords = 'seed,plant,farm,follower,interaction,dialog,conversation,menu,camera,zoom,bless,thought,mind',
 
-    [ValidateRange(10, 2000)]
-    [int]$MaximumObjects = 250,
+    [ValidateRange(10, 500)]
+    [int]$MaximumObjects = 120,
 
     [bool]$LogMemberValues = $true
 )
