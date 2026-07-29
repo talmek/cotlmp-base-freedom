@@ -1,4 +1,5 @@
 using System;
+using System.Reflection;
 
 namespace BepInEx.Logging
 {
@@ -10,6 +11,37 @@ namespace BepInEx.Logging
 
         public void LogWarning(object data)
         {
+        }
+    }
+}
+
+namespace HarmonyLib
+{
+    public sealed class Harmony
+    {
+        public MethodInfo? Patch(
+            MethodBase original,
+            HarmonyMethod? prefix = null,
+            HarmonyMethod? postfix = null,
+            HarmonyMethod? transpiler = null,
+            HarmonyMethod? finalizer = null)
+        {
+            return null;
+        }
+    }
+
+    public sealed class HarmonyMethod
+    {
+        public HarmonyMethod(Type type, string name)
+        {
+        }
+    }
+
+    public static class AccessTools
+    {
+        public static Type? TypeByName(string name)
+        {
+            return null;
         }
     }
 }
