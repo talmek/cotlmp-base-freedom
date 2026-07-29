@@ -104,15 +104,11 @@ The narrow compatibility fix is to execute the original method with a temporary 
 
 ### Global navigation remains the final unresolved layer
 
-The expanded source confirms per-button `PlayerFarming` ownership, but `UIMenuBase` still activates navigation through the singleton `UINavigatorNew`. Independent simultaneous input cannot be considered complete until the following bodies are reviewed:
+The Game Knowledge Pack confirms that `UINavigatorNew` has one global `_currentSelectable` and one global `_allowInputOnlyFromPlayer`. It also owns global navigation delay/hold fields and the `OnCancelDown` event.
 
-- `UINavigatorNew`;
-- `MMButton`;
-- `GenericInventoryItem`;
-- `InputManager` UI helpers;
-- related selectable interfaces.
+`MMButton` already exposes a `playerFarming` owner plus `TryNavigateUp`, `TryNavigateDown`, `TryNavigateLeft`, `TryNavigateRight` and `TryPerformConfirmAction` methods. This supports a narrow multiplexing strategy that reuses the game's own navigation logic instead of reproducing item selection.
 
-The focused export script now requests these files. This review does not require opening the game.
+The remaining source review must verify how `UINavigatorNew.Update` mutates its global state so that those fields can be snapshotted and restored per active planting owner.
 
 ## Shared-state risks
 
