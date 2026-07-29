@@ -13,7 +13,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "com.kauay.cotlmp.basefreedom";
     public const string PluginName = "COTLMP Base Freedom";
-    public const string PluginVersion = "0.5.4";
+    public const string PluginVersion = "0.5.5";
 
     internal static ManualLogSource Log { get; private set; } = null!;
     internal static PluginConfig Settings { get; private set; } = null!;
@@ -25,6 +25,7 @@ public sealed class Plugin : BaseUnityPlugin
     private IndependentPlantingController? _independentPlantingController;
     private IndependentPlantingNavigationControllerV2? _independentPlantingNavigationController;
     private IndependentPlantingLayoutController? _independentPlantingLayoutController;
+    private IndependentPlantingFastHideController? _independentPlantingFastHideController;
     private PlantingConfirmationProfiler? _plantingConfirmationProfiler;
     private BaseCameraZoomController? _baseCameraZoomController;
 
@@ -57,6 +58,12 @@ public sealed class Plugin : BaseUnityPlugin
 
             _independentPlantingLayoutController = new IndependentPlantingLayoutController(Log, Settings);
             _independentPlantingLayoutController.Start();
+
+            _independentPlantingFastHideController = new IndependentPlantingFastHideController(
+                _harmony,
+                Log,
+                Settings);
+            _independentPlantingFastHideController.Start();
 
             _plantingConfirmationProfiler = new PlantingConfirmationProfiler(_harmony, Log, Settings);
             _plantingConfirmationProfiler.Start();
@@ -102,6 +109,9 @@ public sealed class Plugin : BaseUnityPlugin
 
             _plantingConfirmationProfiler?.Dispose();
             _plantingConfirmationProfiler = null;
+
+            _independentPlantingFastHideController?.Dispose();
+            _independentPlantingFastHideController = null;
 
             _independentPlantingLayoutController?.Dispose();
             _independentPlantingLayoutController = null;
