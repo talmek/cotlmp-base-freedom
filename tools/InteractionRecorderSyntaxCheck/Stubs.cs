@@ -106,6 +106,11 @@ namespace UnityEngine
         public Vector3 localPosition { get; set; }
         public Vector3 localScale { get; set; }
 
+        public T? GetComponentInParent<T>() where T : class
+        {
+            return null;
+        }
+
         public Vector3 TransformPoint(Vector3 point)
         {
             return point;
