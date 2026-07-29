@@ -42,8 +42,8 @@ The original global path must remain active for:
 With the game closed:
 
 ```powershell
-Git switch agent/independent-follower-interactions
-Git pull
+git switch agent/independent-follower-interactions
+git pull
 
 .\tools\configure-independent-follower-interactions.ps1 `
   -GamePath "C:\Games\Instalados\Cult of the Lamb" `
