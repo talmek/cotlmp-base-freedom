@@ -135,6 +135,12 @@ If a local action causes level-up, the local session ends before `LevelUpRoutine
 - no direct save writes by Base Freedom;
 - quest, tutorial and cinematic progression remains owned by the game.
 
+## Static review result
+
+The review covered the interaction entry point, contextual command generation, all current follower command items, conversation lifecycle, camera lifecycle, summary-menu flow, command completion and cleanup.
+
+The 0.8.0 implementation therefore represents the consolidated static scope. Additional categories should not be added by repeated trial and error; future fallback expansion should occur only when the game introduces a new command or a runtime test exposes a concrete missed branch.
+
 ## Evidence and validation
 
 The complete scope analysis is documented in:
