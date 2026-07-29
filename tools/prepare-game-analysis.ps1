@@ -6,6 +6,8 @@ param(
 
     [bool]$IncludeLocalDecompilation = $true,
 
+    [bool]$EnableRuntimeDiagnostics = $false,
+
     [bool]$EnableInteractionRecorder = $false
 )
 
@@ -39,12 +41,11 @@ Write-Host 'Step 4/5 - Building and installing diagnostic plugin...'
 & (Join-Path $PSScriptRoot 'install-local.ps1') -GamePath $GamePath
 
 Write-Host ''
-if ($EnableInteractionRecorder) {
-    Write-Host 'Step 5/5 - Enabling low-overhead interaction recorder...'
-}
-else {
-    Write-Host 'Step 5/5 - Keeping interaction recorder disabled for safety...'
-}
+Write-Host 'Step 5/5 - Applying safe diagnostic configuration...'
+
+& (Join-Path $PSScriptRoot 'configure-runtime-diagnostics.ps1') `
+    -GamePath $GamePath `
+    -Enabled $EnableRuntimeDiagnostics
 
 & (Join-Path $PSScriptRoot 'configure-interaction-recorder.ps1') `
     -GamePath $GamePath `
@@ -54,11 +55,13 @@ Write-Host ''
 Write-Host 'Game analysis environment prepared.'
 Write-Host 'Safe reports to review/version: game-knowledge\generated'
 Write-Host 'Private local metadata/decompilation: analysis-local'
+Write-Host "Runtime diagnostics enabled: $($EnableRuntimeDiagnostics.ToString().ToLowerInvariant())"
+Write-Host "Interaction recorder enabled: $($EnableInteractionRecorder.ToString().ToLowerInvariant())"
 
 if ($EnableInteractionRecorder) {
     Write-Host 'Next runtime session: planting overlap, follower dialogue, blessing and mind reading.'
     Write-Host 'After the session, run tools\export-interaction-diagnostics.ps1.'
 }
 else {
-    Write-Host 'The interaction recorder is disabled. Enable it explicitly only for a controlled diagnostic session.'
+    Write-Host 'Diagnostic collectors are disabled unless explicitly enabled for a controlled session.'
 }
