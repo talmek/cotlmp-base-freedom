@@ -22,10 +22,10 @@ function Get-RelativePathPortable {
     $resolvedChildPath = [System.IO.Path]::GetFullPath($ChildPath)
     $baseUri = [Uri]$resolvedBasePath
     $childUri = [Uri]$resolvedChildPath
+    $relativeUri = $baseUri.MakeRelativeUri($childUri).ToString()
+    $relativePath = $relativeUri.Replace('/', [System.IO.Path]::DirectorySeparatorChar)
 
-    return [Uri]::UnescapeDataString(
-        $baseUri.MakeRelativeUri($childUri).ToString()
-            .Replace('/', [System.IO.Path]::DirectorySeparatorChar))
+    return [Uri]::UnescapeDataString($relativePath)
 }
 
 $repositoryRoot = [System.IO.Path]::GetFullPath($RepositoryPath)
