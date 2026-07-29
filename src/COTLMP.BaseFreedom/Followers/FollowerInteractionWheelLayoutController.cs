@@ -26,6 +26,7 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
     private readonly Dictionary<Type, SessionContract> _sessionContracts = new();
     private readonly HashSet<int> _boundWheelIds = new();
     private readonly HashSet<int> _activeWheelIds = new();
+    private readonly HashSet<int> _reportedSkipWheelIds = new();
     private readonly List<int> _staleWheelIds = new();
 
     private FieldInfo? _activeControllerField;
@@ -61,13 +62,36 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
             return;
         }
 
+        Canvas.willRenderCanvases += OnWillRenderCanvases;
         _started = true;
         _log.LogInfo(
             "[BF-FOLLOWER-LAYOUT] STARTED mode=owner-head-screen-to-canvas " +
-            "phase=late-update clamp=canvas-bounds fallback=original-position");
+            "phase=will-render-canvases clamp=canvas-bounds fallback=original-position");
     }
 
     internal void Tick()
+    {
+        ApplyLayout();
+    }
+
+    public void Dispose()
+    {
+        Canvas.willRenderCanvases -= OnWillRenderCanvases;
+        _sessionContracts.Clear();
+        _boundWheelIds.Clear();
+        _activeWheelIds.Clear();
+        _reportedSkipWheelIds.Clear();
+        _staleWheelIds.Clear();
+        _started = false;
+        _log.LogInfo("[BF-FOLLOWER-LAYOUT] STOPPED");
+    }
+
+    private void OnWillRenderCanvases()
+    {
+        ApplyLayout();
+    }
+
+    private void ApplyLayout()
     {
         if (!_started || !_config.IndependentFollowerInteractionsEnabled.Value)
         {
@@ -75,7 +99,8 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
         }
 
         object? controller = _activeControllerField?.GetValue(null);
-        if (controller == null || _sessionsField?.GetValue(controller) is not IEnumerable sessions)
+        object? sessionsObject = controller == null ? null : _sessionsField?.GetValue(controller);
+        if (sessionsObject == null)
         {
             ClearTracking();
             return;
@@ -97,9 +122,15 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
         _warnedNoCamera = false;
         _activeWheelIds.Clear();
 
-        foreach (object? entry in sessions)
+        IEnumerable values = sessionsObject is IDictionary dictionary
+            ? dictionary.Values
+            : sessionsObject as IEnumerable ?? Array.Empty<object>();
+
+        foreach (object? entry in values)
         {
-            object? session = ReadDictionaryEntryValue(entry);
+            object? session = sessionsObject is IDictionary
+                ? entry
+                : ReadDictionaryEntryValue(entry);
             if (session == null)
             {
                 continue;
@@ -109,16 +140,6 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
         }
 
         RemoveStaleTracking();
-    }
-
-    public void Dispose()
-    {
-        _sessionContracts.Clear();
-        _boundWheelIds.Clear();
-        _activeWheelIds.Clear();
-        _staleWheelIds.Clear();
-        _started = false;
-        _log.LogInfo("[BF-FOLLOWER-LAYOUT] STOPPED");
     }
 
     private void PositionSessionWheel(object session, UnityCamera worldCamera)
@@ -131,29 +152,43 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
                 return;
             }
 
-            if (contract.GlobalFallback?.GetValue(session) is true)
+            if (contract.GlobalFallback.GetValue(session) is true)
             {
                 return;
             }
 
-            object? ownerValue = contract.Owner?.GetValue(session);
-            object? wheelValue = contract.Wheel?.GetValue(session);
-
-            if (ownerValue is not Component owner ||
-                wheelValue is not Component wheel ||
-                owner == null ||
-                wheel == null ||
-                !wheel.gameObject.activeInHierarchy ||
-                wheel.transform is not RectTransform wheelRect ||
-                wheelRect.parent is not RectTransform parentRect)
+            object? ownerValue = contract.Owner.GetValue(session);
+            object? wheelValue = contract.Wheel.GetValue(session);
+            if (wheelValue is not UnityEngine.Object wheelObject || wheelObject == null)
             {
                 return;
             }
 
-            Transform anchor = ReadMemberValue(ownerValue, "CameraBone") as Transform ?? owner.transform;
+            int wheelId = wheelObject.GetInstanceID();
+            if (wheelValue is Component wheelComponent &&
+                !wheelComponent.gameObject.activeInHierarchy)
+            {
+                return;
+            }
+
+            Transform? ownerTransform = ResolveTransform(ownerValue);
+            Transform? anchor = ResolveTransform(ReadMemberValue(ownerValue, "CameraBone")) ?? ownerTransform;
+            RectTransform? wheelRect = ResolveWheelRectTransform(wheelValue);
+            RectTransform? parentRect = wheelRect?.parent as RectTransform;
+
+            if (anchor == null || wheelRect == null || parentRect == null)
+            {
+                LogSkipOnce(
+                    wheelId,
+                    $"contract anchor={BoolText(anchor != null)} wheelRect={BoolText(wheelRect != null)} " +
+                    $"parentRect={BoolText(parentRect != null)} wheelType={Sanitize(wheelValue.GetType().FullName)}");
+                return;
+            }
+
             Vector3 screenPoint3 = worldCamera.WorldToScreenPoint(anchor.position);
             if (screenPoint3.z <= 0.0f)
             {
+                LogSkipOnce(wheelId, "owner-behind-camera");
                 return;
             }
 
@@ -172,25 +207,24 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
                     uiCamera,
                     out Vector2 parentLocalPoint))
             {
+                LogSkipOnce(wheelId, "screen-to-parent-conversion-failed");
                 return;
             }
 
             parentLocalPoint = ClampToParent(parentRect, wheelRect, parentLocalPoint);
-            Vector3 targetWorldPosition = parentRect.TransformPoint(
-                new Vector3(parentLocalPoint.x, parentLocalPoint.y, 0.0f));
-
-            wheelRect.position = targetWorldPosition;
+            wheelRect.anchoredPosition = parentLocalPoint;
             wheelRect.localScale = new Vector3(WheelScale, WheelScale, 1.0f);
 
-            int wheelId = wheel.GetInstanceID();
             _activeWheelIds.Add(wheelId);
+            _reportedSkipWheelIds.Remove(wheelId);
 
             if (_boundWheelIds.Add(wheelId))
             {
                 _log.LogInfo(
-                    $"[BF-FOLLOWER-LAYOUT] BOUND owner={FormatUnityObject(owner)} " +
-                    $"wheel={FormatUnityObject(wheel)} mode=screen-to-parent-local " +
-                    $"canvas={Sanitize(canvas?.name)} renderMode={canvas?.renderMode.ToString() ?? "none"}");
+                    $"[BF-FOLLOWER-LAYOUT] BOUND owner={FormatUnityObject(ownerValue)} " +
+                    $"wheel={FormatUnityObject(wheelValue)} mode=screen-to-anchored-position " +
+                    $"canvas={Sanitize(canvas?.name)} renderMode={canvas?.renderMode.ToString() ?? "none"} " +
+                    $"parent={Sanitize(parentRect.name)}");
             }
 
             _warnedLayout = false;
@@ -206,6 +240,59 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
                     " fallback=original-wheel-position");
             }
         }
+    }
+
+    private static RectTransform? ResolveWheelRectTransform(object wheel)
+    {
+        Transform? directTransform = ResolveTransform(wheel);
+        if (directTransform is RectTransform directRect)
+        {
+            return directRect;
+        }
+
+        for (Type? current = wheel.GetType(); current != null; current = current.BaseType)
+        {
+            foreach (FieldInfo field in current.GetFields(
+                         InstanceFlags | BindingFlags.DeclaredOnly))
+            {
+                if (!typeof(RectTransform).IsAssignableFrom(field.FieldType))
+                {
+                    continue;
+                }
+
+                if (field.GetValue(wheel) is RectTransform rect && rect != null)
+                {
+                    return rect;
+                }
+            }
+
+            foreach (PropertyInfo property in current.GetProperties(
+                         InstanceFlags | BindingFlags.DeclaredOnly))
+            {
+                if (property.GetIndexParameters().Length != 0 ||
+                    !typeof(RectTransform).IsAssignableFrom(property.PropertyType))
+                {
+                    continue;
+                }
+
+                if (property.GetValue(wheel) is RectTransform rect && rect != null)
+                {
+                    return rect;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static Transform? ResolveTransform(object? instance)
+    {
+        if (instance is Component component && component != null)
+        {
+            return component.transform;
+        }
+
+        return ReadMemberValue(instance, "transform") as Transform;
     }
 
     private static Vector2 ClampToParent(
@@ -245,12 +332,24 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
         }
 
         SessionContract contract = new(
-            sessionType.GetProperty("Owner", InstanceFlags),
-            sessionType.GetProperty("Wheel", InstanceFlags),
-            sessionType.GetProperty("GlobalFallback", InstanceFlags));
+            MemberAccessor.Resolve(sessionType, "Owner"),
+            MemberAccessor.Resolve(sessionType, "Wheel"),
+            MemberAccessor.Resolve(sessionType, "GlobalFallback"));
 
         _sessionContracts[sessionType] = contract;
         return contract;
+    }
+
+    private void LogSkipOnce(int wheelId, string reason)
+    {
+        if (!_reportedSkipWheelIds.Add(wheelId))
+        {
+            return;
+        }
+
+        _log.LogWarning(
+            $"[BF-FOLLOWER-LAYOUT] SKIP wheelId={wheelId.ToString(CultureInfo.InvariantCulture)} " +
+            $"reason={Sanitize(reason)} fallback=original-wheel-position");
     }
 
     private void RemoveStaleTracking()
@@ -266,7 +365,9 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
 
         for (int index = 0; index < _staleWheelIds.Count; index++)
         {
-            _boundWheelIds.Remove(_staleWheelIds[index]);
+            int wheelId = _staleWheelIds[index];
+            _boundWheelIds.Remove(wheelId);
+            _reportedSkipWheelIds.Remove(wheelId);
         }
     }
 
@@ -274,6 +375,7 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
     {
         _activeWheelIds.Clear();
         _boundWheelIds.Clear();
+        _reportedSkipWheelIds.Clear();
         _staleWheelIds.Clear();
     }
 
@@ -330,15 +432,20 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
             : exception;
     }
 
-    private static string FormatUnityObject(UnityEngine.Object? instance)
+    private static string FormatUnityObject(object? instance)
     {
-        if (instance == null)
+        if (instance is not UnityEngine.Object unityObject || unityObject == null)
         {
             return "<null-or-destroyed>";
         }
 
-        return $"{Sanitize(instance.GetType().FullName)}:{Sanitize(instance.name)}#" +
-            instance.GetInstanceID().ToString(CultureInfo.InvariantCulture);
+        return $"{Sanitize(instance.GetType().FullName)}:{Sanitize(unityObject.name)}#" +
+            unityObject.GetInstanceID().ToString(CultureInfo.InvariantCulture);
+    }
+
+    private static string BoolText(bool value)
+    {
+        return value ? "true" : "false";
     }
 
     private static string Sanitize(string? value)
@@ -351,18 +458,63 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
     private sealed class SessionContract
     {
         internal SessionContract(
-            PropertyInfo? owner,
-            PropertyInfo? wheel,
-            PropertyInfo? globalFallback)
+            MemberAccessor owner,
+            MemberAccessor wheel,
+            MemberAccessor globalFallback)
         {
             Owner = owner;
             Wheel = wheel;
             GlobalFallback = globalFallback;
         }
 
-        internal PropertyInfo? Owner { get; }
-        internal PropertyInfo? Wheel { get; }
-        internal PropertyInfo? GlobalFallback { get; }
-        internal bool IsUsable => Owner != null && Wheel != null && GlobalFallback != null;
+        internal MemberAccessor Owner { get; }
+        internal MemberAccessor Wheel { get; }
+        internal MemberAccessor GlobalFallback { get; }
+        internal bool IsUsable => Owner.IsUsable && Wheel.IsUsable && GlobalFallback.IsUsable;
+    }
+
+    private sealed class MemberAccessor
+    {
+        private readonly PropertyInfo? _property;
+        private readonly FieldInfo? _field;
+
+        private MemberAccessor(PropertyInfo? property, FieldInfo? field)
+        {
+            _property = property;
+            _field = field;
+        }
+
+        internal bool IsUsable => _property != null || _field != null;
+
+        internal object? GetValue(object instance)
+        {
+            return _property?.GetValue(instance) ?? _field?.GetValue(instance);
+        }
+
+        internal static MemberAccessor Resolve(Type type, string name)
+        {
+            PropertyInfo? property = null;
+            FieldInfo? field = null;
+
+            for (Type? current = type; current != null; current = current.BaseType)
+            {
+                property ??= current.GetProperty(
+                    name,
+                    InstanceFlags | BindingFlags.DeclaredOnly);
+                field ??= current.GetField(
+                    "<" + name + ">k__BackingField",
+                    InstanceFlags | BindingFlags.DeclaredOnly) ??
+                    current.GetField(
+                        name,
+                        InstanceFlags | BindingFlags.DeclaredOnly);
+
+                if (property != null || field != null)
+                {
+                    break;
+                }
+            }
+
+            return new MemberAccessor(property, field);
+        }
     }
 }
