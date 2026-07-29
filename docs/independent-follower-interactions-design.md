@@ -4,153 +4,155 @@
 
 The original follower interaction path is global:
 
+- entering a conversation sets or relies on global conversation camera state;
+- camera targets and distance are replaced by a close cinematic framing;
 - the initiating player can become the global `PlayerFarming.Instance`;
-- the simulation may be paused;
-- HUD, letterbox and camera targets may be changed globally;
-- `MMConversation.isPlaying` makes `CameraFollowTarget.LateUpdate` enter conversation framing;
-- conversation text waits for the shared camera to stop;
-- one follower interaction interrupts the complete local multiplayer session.
+- `SimulationManager.Pause()` freezes the shared simulation;
+- other followers are hidden;
+- the HUD is hidden globally;
+- the interaction wheel and dialogue window are managed as shared UI;
+- the entire local session becomes subordinate to the initiating dialogue.
+
+This is disruptive in local multiplayer because a routine action by one player interrupts the other player and changes the shared camera.
 
 ## Product direction
 
-Routine follower interactions should belong to the initiating player:
+Follower interactions should behave like the independent planting selector:
 
+- the interaction belongs to the initiating `PlayerFarming`;
 - only the initiator and selected follower are reserved;
-- the shared Base Freedom camera continues framing all active players;
-- the other player remains free to move and perform safe world interactions;
-- the original command wheel is compact and follows the initiator;
-- short localized text uses the original speech bubble without global camera control;
-- original gameplay callbacks remain responsible for save mutations and effects.
+- the shared base camera continues tracking all active players;
+- the other player keeps movement, harvesting and unrelated safe interactions;
+- the command wheel is rendered as a compact local overlay above the initiating player;
+- short text responses and thought-reading use the original speech bubble instead of the global cinematic window;
+- closing one interaction does not overwrite unrelated player state.
 
-## 0.8.0 classification model
+## 0.8.2 functional milestone
 
-The local path is no longer selected from broad exclusions such as unique follower, cursed state or trait.
-
-Before creating a local session, the classifier reproduces the actual high-level branches of `interaction_FollowerInteraction.OnInteract` and builds the current `FollowerCommandGroups.DefaultCommands` tree.
-
-The interaction is local only when every emitted command is present in the validated routine policy.
-
-### Routine conditions supported
+The consolidated milestone covers routine follower command trees rather than broad follower categories:
 
 - awake, sleeping and bed-rest followers;
-- children;
-- zombies and mutated followers;
-- dissenters;
-- ill and old followers after their first explanatory dialogue;
-- drunk, scared, terrified and existential-dread followers;
-- snowman followers;
-- Poet and FluteLover traits outside the Poet reward sequence;
-- Spy trait outside the active leave-cult catch sequence;
+- children, sick, old, dissenting, zombie and mutated followers;
+- drunk, scared, terrified and snowman states;
+- Poet, FluteLover and Spy traits when no progression sequence is active;
 - unique followers when their current command tree is routine;
-- normal work, social, food, drink, gift, necklace, animal, punishment and contextual commands.
+- worker commands, sleep, food, drink, gifts, necklaces, animals and punishments;
+- Bless, Intimidate, Dance, Romance, Pet, Cuddle, Bully, Reassure and Surveillance;
+- compact speech-bubble presentation;
+- movement and safe collection/harvest continuity for the non-owner player.
 
-### Original path retained
+Only one follower interaction is local at a time in this checkpoint. Long scripted quest conversations, level-up, `GiveLeaderItem`, Sin collection, lightning, directed tutorial objectives and unknown future commands remain on the original global path.
 
-- active `Objectives_TalkToFollower` and scripted `GetPlayerAttention` branches;
-- tutorials;
-- level-up;
-- lightning protection;
-- floating / collection of Sin;
-- first injured and first old-age explanatory dialogue;
-- active Spy catch;
-- active Poet reward;
-- unique-follower `GiveLeaderItem` progression;
-- unknown commands or missing contracts.
+## Eligibility model
 
-This makes the fallback specific to the attempted interaction rather than permanent for the follower category.
+The local path is selected from the exact branch that `interaction_FollowerInteraction.OnInteract` will execute.
+
+Before a session is created, the implementation:
+
+1. checks concrete story/progression conditions;
+2. treats the save-wide `DataManager.InTutorial` flag as advisory, not as a blanket rejection;
+3. obtains the follower's contextual `FollowerCommandGroups.DefaultCommands` tree;
+4. recursively validates every command and subcommand against the known local policy;
+5. falls back to the original game path when a progression command or unknown contract is found.
+
+The fallback belongs to the current attempt, not permanently to the follower's identity, trait or condition.
 
 ## Ownership model
 
-A local session stores:
+Each active local follower interaction stores:
 
-- initiating `PlayerFarming`;
-- selected follower;
-- `interaction_FollowerInteraction`;
-- wheel and local conversation state;
-- command-execution lifetime.
+- initiating `PlayerFarming` and instance ID;
+- selected follower and instance ID;
+- `interaction_FollowerInteraction` instance;
+- command-wheel instance;
+- local conversation state;
+- original wheel scale;
+- contextual task classification and cleanup timestamps.
 
-Only one follower interaction is local at a time in the current milestone. A command session remains alive after the wheel closes and is released only when the original `Close` routine completes. This covers long Bless, Intimidate, Dance, Pet, Cuddle, Bully, Reassure, Surveillance and similar flows.
+A follower may have only one active owner. The current checkpoint permits only one local follower interaction because the game exposes one global radial navigator. A second follower interaction remains blocked until per-owner radial navigation is implemented.
 
-## Camera and conversation policy
+## Camera policy
 
-Suppressing only `ControlCamera` is insufficient because the game also:
+For local follower interactions:
 
-- waits in `MMConversation.WaitForCameraToStop`;
-- reads `MMConversation.isPlaying` directly from `CameraFollowTarget.LateUpdate`.
+- suppress conversation camera target replacement;
+- suppress conversation offset and depth-of-field changes;
+- bypass the conversation coroutine that waits for the camera to stop;
+- temporarily hide `MMConversation.isPlaying` only while `CameraFollowTarget.LateUpdate` executes, restoring it immediately afterward;
+- do not pause the simulation;
+- do not hide the HUD or show the letterbox;
+- keep the existing Base Freedom dynamic camera responsible for framing both players;
+- preserve the original cinematic path for classified story interactions.
 
-For a local conversation, 0.8.0:
+## Player-state policy
 
-- bypasses only the camera-stop wait;
-- temporarily exposes `isPlaying=false` only to the camera `LateUpdate` call;
-- restores the field immediately after that camera frame;
-- preserves text paging, localization, callbacks and conversation state;
-- suppresses global camera target, offset and depth-of-field changes;
-- suppresses local `ResetMainPlayer` calls;
-- retains the shared Base Freedom camera.
+During a local interaction:
+
+- the original initiator/follower animation callbacks remain responsible for their states;
+- do not call global `SetMainPlayer`, `ResetMainPlayer` or `SetStateForAllPlayers` effects from the local stack;
+- do not alter the other player's state machine;
+- keep navigator input directed to the initiator;
+- permit only conservative collect/harvest/resource interactions for the non-owner during local dialogue;
+- retain the session through long command animations until the original interaction `Close` executes;
+- restore session bookkeeping on close, cancel, follower removal or plugin disposal.
 
 ## UI policy
 
 ### Command wheel
 
-- original content and callbacks;
-- complete contextual command tree validated before local use;
-- input owner set to the initiating player;
-- compact scale and position above the initiator;
-- no global pause or camera zoom.
+The original follower command wheel and callbacks are reused:
 
-### Short dialogue
+- command items are validated against the contextual command tree;
+- input is directed to the initiating `PlayerFarming`;
+- the wheel uses a compact scale;
+- placement follows the initiator's `CameraBone` in screen space;
+- the position is recalculated in `LateUpdate`, after the shared camera;
+- screen coordinates are converted into the wheel parent's local canvas coordinates;
+- the wheel is clamped inside the canvas bounds;
+- placement falls back to the original position if UI or camera contracts are unavailable.
 
-- original `MMConversation.SpeechBubble`;
-- no letterbox;
-- no global camera control;
-- no camera-stop wait;
-- initiating player owns dialogue input.
+The previous direct assignment of screen pixels to `Transform.position` was invalid for scaled screen-space canvases and caused the wheel to remain centered. `FollowerInteractionWheelLayoutController` owns the corrected layout path.
 
-### Surveillance
+### Mini dialogue
 
-`Surveillance` uses the game's follower summary menu rather than a normal conversation. It remains on the local session, with global camera offset and HUD hiding suppressed, until the original menu callback closes the interaction.
+The original `MMConversation.SpeechBubble` is reused:
+
+- `ShowLetterBox=false`;
+- `ControlCamera=false`;
+- no global camera events;
+- no forced global player-inactive transition;
+- compact speech-bubble scale;
+- initiating player remains the UI input owner.
+
+This avoids introducing a parallel dialogue renderer while retaining localization, text paging and callbacks.
 
 ## Original methods retained
 
-The mod does not reproduce gameplay effects. Original callbacks continue to perform:
+Gameplay and save mutations remain in the original callbacks, including:
 
-- work and role assignment;
-- loyalty and adoration changes;
-- gifts, food, drinks and necklaces;
-- Bless, Intimidate, Dance, Romance, Pet, Cuddle, Bully and Reassure;
-- imprisonment, reeducation and daycare;
-- follower summary and objective completion;
-- murder and other confirmed routine actions;
-- all associated save and inventory mutations.
+- follower task assignment;
+- loyalty changes;
+- routine interaction effects;
+- follower animations;
+- inventory and objective effects associated with original commands.
 
-If a local action causes level-up, the local session ends before `LevelUpRoutine` so the dedicated sequence remains original.
-
-## Fail-safe behavior
+## Fallback and safety
 
 - feature disabled by default;
-- unknown command means original path;
-- missing quest, follower or command-tree contracts mean original path;
-- each optional runtime patch fails independently;
-- no Unity work on a background thread;
-- no direct save writes by Base Freedom;
-- quest, tutorial and cinematic progression remains owned by the game.
+- exact reflected contracts are required before controllers start;
+- story/tutorial/quest/level-up interactions preserve original behavior when concrete progression signals are present;
+- unknown command roots use fail-closed fallback;
+- no save mutation is implemented by Base Freedom;
+- no Unity operation runs on a background thread;
+- missing layout/input contracts retain original UI behavior;
+- diagnostics remain disabled during normal use.
 
-## Static review result
+## Validation
 
-The review covered the interaction entry point, contextual command generation, all current follower command items, conversation lifecycle, camera lifecycle, summary-menu flow, command completion and cleanup.
-
-The 0.8.0 implementation therefore represents the consolidated static scope. Additional categories should not be added by repeated trial and error; future fallback expansion should occur only when the game introduces a new command or a runtime test exposes a concrete missed branch.
-
-## Evidence and validation
-
-The complete scope analysis is documented in:
-
-```text
-docs/follower-interaction-scope-matrix-0.8.0.md
-```
-
-The consolidated gameplay checkpoint is documented in:
+The current checkpoint is documented in:
 
 ```text
 docs/independent-follower-interactions-validation.md
 ```
+
+The next gameplay session must validate owner-following wheel layout for both players, camera continuity, command lifecycle, thought dialogue, cleanup and explicit progression fallback before the PR can leave draft state.
