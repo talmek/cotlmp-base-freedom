@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
 using BepInEx.Logging;
@@ -9,7 +10,9 @@ namespace COTLMP.BaseFreedom.Camera;
 
 internal sealed class BaseCameraZoomController : IDisposable
 {
-    private const float PollIntervalSeconds = 0.20f;
+    private const float PollIntervalSeconds = 0.05f;
+    private const float VerticalSpreadWeight = 1.15f;
+    private const float StatusLogIntervalSeconds = 2.0f;
     private const string BaseScenePrefix = "Base Biome";
     private const string CameraControllerTypeName = "CameraFollowTarget";
     private const string MainPlayerName = "PlayerPrefab(Clone)";
@@ -23,16 +26,20 @@ internal sealed class BaseCameraZoomController : IDisposable
     private readonly PluginConfig _config;
 
     private float _nextPollAt;
+    private float _lastPollAt;
+    private float _nextStatusLogAt;
     private MonoBehaviour? _cameraController;
     private FieldInfo? _minimumZoomField;
     private FieldInfo? _maximumZoomField;
+    private FieldInfo? _targetCameraField;
+    private FieldInfo? _targetField;
+    private FieldInfo? _disablePlayerLookField;
     private float _originalMinimumZoom;
     private float _originalMaximumZoom;
     private bool _originalValuesCaptured;
     private bool _overrideApplied;
     private int _lastLoggedPlayerCount = -1;
-    private float _lastLoggedMinimumZoom = float.NaN;
-    private float _lastLoggedMaximumZoom = float.NaN;
+    private float _lastLoggedTargetZoom = float.NaN;
     private bool _warnedControllerMissing;
     private bool _warnedFieldsMissing;
 
@@ -44,12 +51,18 @@ internal sealed class BaseCameraZoomController : IDisposable
 
     internal void Tick()
     {
-        if (Time.unscaledTime < _nextPollAt)
+        float now = Time.unscaledTime;
+        if (now < _nextPollAt)
         {
             return;
         }
 
-        _nextPollAt = Time.unscaledTime + PollIntervalSeconds;
+        float elapsedSeconds = _lastPollAt > 0.0f
+            ? Mathf.Clamp(now - _lastPollAt, 0.001f, 0.25f)
+            : PollIntervalSeconds;
+
+        _lastPollAt = now;
+        _nextPollAt = now + PollIntervalSeconds;
 
         if (!_config.CameraEnabled.Value)
         {
@@ -65,8 +78,8 @@ internal sealed class BaseCameraZoomController : IDisposable
             return;
         }
 
-        int activePlayerCount = CountActivePlayers(activeScene);
-        if (activePlayerCount < 2)
+        List<Transform> activePlayers = CollectActivePlayers(activeScene);
+        if (activePlayers.Count < 2)
         {
             Restore("fewer-than-two-players");
             return;
@@ -77,7 +90,13 @@ internal sealed class BaseCameraZoomController : IDisposable
             return;
         }
 
-        Apply(activePlayerCount);
+        if (IsSpecialCameraStateActive())
+        {
+            Restore("special-camera-state");
+            return;
+        }
+
+        Apply(activePlayers, elapsedSeconds, now);
     }
 
     public void Dispose()
@@ -121,7 +140,7 @@ internal sealed class BaseCameraZoomController : IDisposable
                         _warnedFieldsMissing = true;
                         _log.LogWarning(
                             "[BF-CAMERA] CameraFollowTarget encontrado, mas MinZoom/MaxZoom não estão disponíveis. " +
-                            "O protótipo não alterará a câmera.");
+                            "A câmera dinâmica não será aplicada.");
                     }
 
                     return false;
@@ -135,7 +154,7 @@ internal sealed class BaseCameraZoomController : IDisposable
                         _warnedFieldsMissing = true;
                         _log.LogWarning(
                             "[BF-CAMERA] MinZoom/MaxZoom não puderam ser lidos como valores numéricos. " +
-                            "O protótipo não alterará a câmera.");
+                            "A câmera dinâmica não será aplicada.");
                     }
 
                     return false;
@@ -144,6 +163,9 @@ internal sealed class BaseCameraZoomController : IDisposable
                 _cameraController = behaviour;
                 _minimumZoomField = minimumZoomField;
                 _maximumZoomField = maximumZoomField;
+                _targetCameraField = controllerType.GetField("TargetCamera", InstanceFlags);
+                _targetField = controllerType.GetField("target", InstanceFlags);
+                _disablePlayerLookField = controllerType.GetField("DisablePlayerLook", InstanceFlags);
                 _originalMinimumZoom = minimumZoom;
                 _originalMaximumZoom = maximumZoom;
                 _originalValuesCaptured = true;
@@ -151,7 +173,7 @@ internal sealed class BaseCameraZoomController : IDisposable
                 _warnedFieldsMissing = false;
 
                 _log.LogInfo(
-                    $"[BF-CAMERA] PROTOTYPE_BOUND object={Sanitize(behaviour.gameObject.name)} " +
+                    $"[BF-CAMERA] DYNAMIC_BOUND object={Sanitize(behaviour.gameObject.name)} " +
                     $"scene={Sanitize(activeScene.name)} originalMinZoom={Format(minimumZoom)} " +
                     $"originalMaxZoom={Format(maximumZoom)}");
 
@@ -168,13 +190,13 @@ internal sealed class BaseCameraZoomController : IDisposable
             _warnedControllerMissing = true;
             _log.LogWarning(
                 $"[BF-CAMERA] CameraFollowTarget ativo não encontrado em {Sanitize(activeScene.name)}. " +
-                "O protótipo aguardará o próximo ciclo.");
+                "A câmera dinâmica aguardará o próximo ciclo.");
         }
 
         return false;
     }
 
-    private void Apply(int activePlayerCount)
+    private void Apply(IReadOnlyList<Transform> activePlayers, float elapsedSeconds, float now)
     {
         if (_cameraController == null ||
             _minimumZoomField == null ||
@@ -184,43 +206,79 @@ internal sealed class BaseCameraZoomController : IDisposable
             return;
         }
 
-        float minimumMultiplier = Mathf.Max(0.1f, _config.MinimumZoom.Value);
-        float maximumMultiplier = Mathf.Max(1.0f, _config.MaximumZoom.Value);
-        float margin = Mathf.Max(0.0f, _config.ZoomMargin.Value);
+        CalculateSpread(activePlayers, out float spreadX, out float spreadY);
+        float effectiveSpread = Mathf.Max(spreadX, spreadY * VerticalSpreadWeight);
 
-        float desiredMinimumZoom = Mathf.Max(0.1f, _originalMinimumZoom * minimumMultiplier);
-        float desiredMaximumZoom = Mathf.Max(
-            desiredMinimumZoom + 0.1f,
-            (_originalMaximumZoom * maximumMultiplier) + margin);
+        float deadZone = Mathf.Max(0.0f, _config.CameraSeparationDeadZone.Value);
+        float zoomPerUnit = Mathf.Max(0.0f, _config.CameraZoomPerUnit.Value);
+        float configuredMaximum = Mathf.Max(_originalMaximumZoom, _config.CameraMaximumDistance.Value);
 
-        if (!TryWriteFloat(_minimumZoomField, _cameraController, desiredMinimumZoom) ||
-            !TryWriteFloat(_maximumZoomField, _cameraController, desiredMaximumZoom))
+        float desiredMaximumZoom = Mathf.Clamp(
+            _originalMaximumZoom + (Mathf.Max(0.0f, effectiveSpread - deadZone) * zoomPerUnit),
+            _originalMaximumZoom,
+            configuredMaximum);
+
+        if (!TryReadFloat(_maximumZoomField, _cameraController, out float currentMaximumZoom))
         {
-            _log.LogWarning(
-                "[BF-CAMERA] Falha ao aplicar MinZoom/MaxZoom. Os valores originais serão restaurados quando possível.");
-            return;
+            currentMaximumZoom = _originalMaximumZoom;
         }
 
-        bool stateChanged = !_overrideApplied ||
-            _lastLoggedPlayerCount != activePlayerCount ||
-            !Approximately(_lastLoggedMinimumZoom, desiredMinimumZoom) ||
-            !Approximately(_lastLoggedMaximumZoom, desiredMaximumZoom);
+        float speed = desiredMaximumZoom >= currentMaximumZoom
+            ? Mathf.Max(0.1f, _config.CameraZoomOutSpeed.Value)
+            : Mathf.Max(0.1f, _config.CameraZoomInSpeed.Value);
+
+        float appliedMaximumZoom = Mathf.MoveTowards(
+            currentMaximumZoom,
+            desiredMaximumZoom,
+            speed * elapsedSeconds);
+
+        bool minimumWritten = TryWriteFloat(_minimumZoomField, _cameraController, _originalMinimumZoom);
+        bool maximumWritten = TryWriteFloat(_maximumZoomField, _cameraController, appliedMaximumZoom);
+
+        if (!minimumWritten || !maximumWritten)
+        {
+            _log.LogWarning(
+                "[BF-CAMERA] Falha ao aplicar o limite dinâmico. Os valores originais serão restaurados quando possível.");
+            return;
+        }
 
         _overrideApplied = true;
 
-        if (!stateChanged)
+        bool shouldLog = _lastLoggedPlayerCount != activePlayers.Count ||
+            float.IsNaN(_lastLoggedTargetZoom) ||
+            Mathf.Abs(_lastLoggedTargetZoom - desiredMaximumZoom) >= 1.0f ||
+            now >= _nextStatusLogAt;
+
+        if (!shouldLog)
         {
             return;
         }
 
-        _lastLoggedPlayerCount = activePlayerCount;
-        _lastLoggedMinimumZoom = desiredMinimumZoom;
-        _lastLoggedMaximumZoom = desiredMaximumZoom;
+        _lastLoggedPlayerCount = activePlayers.Count;
+        _lastLoggedTargetZoom = desiredMaximumZoom;
+        _nextStatusLogAt = now + StatusLogIntervalSeconds;
 
         _log.LogInfo(
-            $"[BF-CAMERA] PROTOTYPE_APPLIED players={activePlayerCount} " +
-            $"minZoom={Format(desiredMinimumZoom)} maxZoom={Format(desiredMaximumZoom)} " +
-            $"multiplier={Format(maximumMultiplier)} margin={Format(margin)}");
+            $"[BF-CAMERA] DYNAMIC_ZOOM players={activePlayers.Count} " +
+            $"spreadX={Format(spreadX)} spreadY={Format(spreadY)} effectiveSpread={Format(effectiveSpread)} " +
+            $"targetMaxZoom={Format(desiredMaximumZoom)} appliedMaxZoom={Format(appliedMaximumZoom)} " +
+            $"cap={Format(configuredMaximum)} deadZone={Format(deadZone)} zoomPerUnit={Format(zoomPerUnit)}");
+    }
+
+    private bool IsSpecialCameraStateActive()
+    {
+        if (_cameraController == null)
+        {
+            return false;
+        }
+
+        if (TryReadBool(_disablePlayerLookField, _cameraController, out bool disablePlayerLook) && disablePlayerLook)
+        {
+            return true;
+        }
+
+        return HasNonNullValue(_targetCameraField, _cameraController) ||
+            HasNonNullValue(_targetField, _cameraController);
     }
 
     private void Restore(string reason)
@@ -240,7 +298,7 @@ internal sealed class BaseCameraZoomController : IDisposable
         if (minimumRestored && maximumRestored)
         {
             _log.LogInfo(
-                $"[BF-CAMERA] PROTOTYPE_RESTORED reason={Sanitize(reason)} " +
+                $"[BF-CAMERA] DYNAMIC_RESTORED reason={Sanitize(reason)} " +
                 $"minZoom={Format(_originalMinimumZoom)} maxZoom={Format(_originalMaximumZoom)}");
         }
         else
@@ -251,8 +309,8 @@ internal sealed class BaseCameraZoomController : IDisposable
 
         _overrideApplied = false;
         _lastLoggedPlayerCount = -1;
-        _lastLoggedMinimumZoom = float.NaN;
-        _lastLoggedMaximumZoom = float.NaN;
+        _lastLoggedTargetZoom = float.NaN;
+        _nextStatusLogAt = 0.0f;
     }
 
     private void ClearBinding()
@@ -260,42 +318,61 @@ internal sealed class BaseCameraZoomController : IDisposable
         _cameraController = null;
         _minimumZoomField = null;
         _maximumZoomField = null;
+        _targetCameraField = null;
+        _targetField = null;
+        _disablePlayerLookField = null;
         _originalMinimumZoom = 0.0f;
         _originalMaximumZoom = 0.0f;
         _originalValuesCaptured = false;
         _overrideApplied = false;
         _lastLoggedPlayerCount = -1;
-        _lastLoggedMinimumZoom = float.NaN;
-        _lastLoggedMaximumZoom = float.NaN;
+        _lastLoggedTargetZoom = float.NaN;
+        _nextStatusLogAt = 0.0f;
     }
 
-    private static int CountActivePlayers(Scene activeScene)
+    private static List<Transform> CollectActivePlayers(Scene activeScene)
     {
-        int count = 0;
+        var players = new List<Transform>(MaximumCoopPlayerIndex + 1);
 
-        GameObject? mainPlayer = GameObject.Find(MainPlayerName);
-        if (IsActivePlayerInScene(mainPlayer, activeScene))
-        {
-            count++;
-        }
+        AddPlayerIfActive(players, GameObject.Find(MainPlayerName), activeScene);
 
         for (int playerIndex = 1; playerIndex <= MaximumCoopPlayerIndex; playerIndex++)
         {
-            GameObject? coopPlayer = GameObject.Find($"{CoopPlayerPrefix}{playerIndex}");
-            if (IsActivePlayerInScene(coopPlayer, activeScene))
-            {
-                count++;
-            }
+            AddPlayerIfActive(players, GameObject.Find($"{CoopPlayerPrefix}{playerIndex}"), activeScene);
         }
 
-        return count;
+        return players;
     }
 
-    private static bool IsActivePlayerInScene(GameObject? playerObject, Scene activeScene)
+    private static void AddPlayerIfActive(List<Transform> players, GameObject? playerObject, Scene activeScene)
     {
-        return playerObject != null &&
+        if (playerObject != null &&
             playerObject.activeInHierarchy &&
-            playerObject.scene == activeScene;
+            playerObject.scene == activeScene)
+        {
+            players.Add(playerObject.transform);
+        }
+    }
+
+    private static void CalculateSpread(IReadOnlyList<Transform> players, out float spreadX, out float spreadY)
+    {
+        Vector3 firstPosition = players[0].position;
+        float minimumX = firstPosition.x;
+        float maximumX = firstPosition.x;
+        float minimumY = firstPosition.y;
+        float maximumY = firstPosition.y;
+
+        for (int index = 1; index < players.Count; index++)
+        {
+            Vector3 position = players[index].position;
+            minimumX = Mathf.Min(minimumX, position.x);
+            maximumX = Mathf.Max(maximumX, position.x);
+            minimumY = Mathf.Min(minimumY, position.y);
+            maximumY = Mathf.Max(maximumY, position.y);
+        }
+
+        spreadX = maximumX - minimumX;
+        spreadY = maximumY - minimumY;
     }
 
     private static bool IsBaseScene(Scene scene)
@@ -303,6 +380,55 @@ internal sealed class BaseCameraZoomController : IDisposable
         return scene.IsValid() &&
             scene.isLoaded &&
             scene.name.StartsWith(BaseScenePrefix, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool HasNonNullValue(FieldInfo? field, object instance)
+    {
+        if (field == null)
+        {
+            return false;
+        }
+
+        try
+        {
+            object? value = field.GetValue(instance);
+            if (value is UnityEngine.Object unityObject)
+            {
+                return unityObject != null;
+            }
+
+            return value != null;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool TryReadBool(FieldInfo? field, object instance, out bool value)
+    {
+        if (field == null)
+        {
+            value = false;
+            return false;
+        }
+
+        try
+        {
+            object? rawValue = field.GetValue(instance);
+            if (rawValue is bool boolean)
+            {
+                value = boolean;
+                return true;
+            }
+        }
+        catch
+        {
+            // Ignored; a missing optional state must not break camera handling.
+        }
+
+        value = false;
+        return false;
     }
 
     private static bool TryReadFloat(FieldInfo field, object instance, out float value)
@@ -338,11 +464,6 @@ internal sealed class BaseCameraZoomController : IDisposable
         {
             return false;
         }
-    }
-
-    private static bool Approximately(float first, float second)
-    {
-        return !float.IsNaN(first) && Mathf.Abs(first - second) < 0.001f;
     }
 
     private static string Format(float value)
