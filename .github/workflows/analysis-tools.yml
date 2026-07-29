@@ -5,6 +5,8 @@ on:
     paths:
       - 'tools/**'
       - 'src/COTLMP.BaseFreedom/Diagnostics/InteractionRecorder.cs'
+      - 'src/COTLMP.BaseFreedom/Diagnostics/TargetedMethodTracer.cs'
+      - 'src/COTLMP.BaseFreedom/Planting/**'
       - 'src/COTLMP.BaseFreedom/Plugin.cs'
       - 'src/COTLMP.BaseFreedom/PluginConfig.cs'
       - 'src/COTLMP.BaseFreedom/COTLMP.BaseFreedom.csproj'
@@ -15,6 +17,8 @@ on:
     paths:
       - 'tools/**'
       - 'src/COTLMP.BaseFreedom/Diagnostics/InteractionRecorder.cs'
+      - 'src/COTLMP.BaseFreedom/Diagnostics/TargetedMethodTracer.cs'
+      - 'src/COTLMP.BaseFreedom/Planting/**'
       - 'src/COTLMP.BaseFreedom/Plugin.cs'
       - 'src/COTLMP.BaseFreedom/PluginConfig.cs'
       - 'src/COTLMP.BaseFreedom/COTLMP.BaseFreedom.csproj'
@@ -33,7 +37,7 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      - name: Compile focused interaction recorder
+      - name: Compile focused diagnostics and planting controller
         run: dotnet build tools/InteractionRecorderSyntaxCheck/InteractionRecorderSyntaxCheck.csproj --configuration Release
 
       - name: Build metadata extractor
@@ -94,7 +98,7 @@ jobs:
             exit 1
           }
 
-      - name: Validate safe diagnostic defaults
+      - name: Validate safe feature defaults
         shell: pwsh
         run: |
           $pluginConfig = Get-Content -LiteralPath 'src\COTLMP.BaseFreedom\PluginConfig.cs' -Raw
@@ -103,4 +107,7 @@ jobs:
           }
           if ($pluginConfig -notmatch 'config\.Bind\("Interaction Recorder",\s*"Enabled",\s*false') {
             throw 'Interaction recorder must remain disabled by default.'
+          }
+          if ($pluginConfig -notmatch 'config\.Bind\("Independent Planting",\s*"Enabled",\s*false') {
+            throw 'Independent planting must remain disabled by default until local validation.'
           }
