@@ -100,6 +100,11 @@ namespace UnityEngine
 
     public static class Resources
     {
+        public static Object? Load(string path)
+        {
+            return null;
+        }
+
         public static T[] FindObjectsOfTypeAll<T>()
         {
             return Array.Empty<T>();
