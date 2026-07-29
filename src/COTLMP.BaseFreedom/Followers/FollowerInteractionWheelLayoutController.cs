@@ -11,9 +11,10 @@ namespace COTLMP.BaseFreedom.Followers;
 
 internal sealed class FollowerInteractionWheelLayoutController : IDisposable
 {
-    private const float WheelScale = 0.72f;
-    private const float VerticalOffsetPixels = 145.0f;
-    private const float EdgeMargin = 24.0f;
+    private const float WheelScale = 0.56f;
+    private const float VerticalOffsetPixels = 165.0f;
+    private const float EdgeMargin = 28.0f;
+    private const float MinimumHorizontalSeparationPixels = 500.0f;
 
     private static readonly BindingFlags InstanceFlags =
         BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
@@ -28,6 +29,7 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
     private readonly HashSet<int> _activeWheelIds = new();
     private readonly HashSet<int> _reportedSkipWheelIds = new();
     private readonly List<int> _staleWheelIds = new();
+    private readonly List<LayoutEntry> _layoutEntries = new(2);
 
     private FieldInfo? _activeControllerField;
     private FieldInfo? _sessionsField;
@@ -65,8 +67,9 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
         Canvas.willRenderCanvases += OnWillRenderCanvases;
         _started = true;
         _log.LogInfo(
-            "[BF-FOLLOWER-LAYOUT] STARTED mode=owner-head-screen-to-canvas " +
-            "phase=will-render-canvases clamp=canvas-bounds fallback=original-position");
+            "[BF-FOLLOWER-LAYOUT] STARTED mode=owner-head-screen-to-canvas-world " +
+            "phase=will-render-canvases scale=0.56 adaptive-separation=true " +
+            "fallback=original-wheel-position");
     }
 
     internal void Tick()
@@ -82,6 +85,7 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
         _activeWheelIds.Clear();
         _reportedSkipWheelIds.Clear();
         _staleWheelIds.Clear();
+        _layoutEntries.Clear();
         _started = false;
         _log.LogInfo("[BF-FOLLOWER-LAYOUT] STOPPED");
     }
@@ -121,6 +125,7 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
 
         _warnedNoCamera = false;
         _activeWheelIds.Clear();
+        _layoutEntries.Clear();
 
         IEnumerable values = sessionsObject is IDictionary dictionary
             ? dictionary.Values
@@ -136,23 +141,28 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
                 continue;
             }
 
-            PositionSessionWheel(session, worldCamera);
+            TryCollectLayoutEntry(session, worldCamera);
+            if (_layoutEntries.Count >= 2)
+            {
+                break;
+            }
+        }
+
+        ApplyAdaptiveSeparation();
+        for (int index = 0; index < _layoutEntries.Count; index++)
+        {
+            ApplyLayoutEntry(_layoutEntries[index]);
         }
 
         RemoveStaleTracking();
     }
 
-    private void PositionSessionWheel(object session, UnityCamera worldCamera)
+    private void TryCollectLayoutEntry(object session, UnityCamera worldCamera)
     {
         try
         {
             SessionContract contract = GetSessionContract(session.GetType());
-            if (!contract.IsUsable)
-            {
-                return;
-            }
-
-            if (contract.GlobalFallback.GetValue(session) is true)
+            if (!contract.IsUsable || contract.GlobalFallback.GetValue(session) is true)
             {
                 return;
             }
@@ -172,59 +182,125 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
             }
 
             Transform? ownerTransform = ResolveTransform(ownerValue);
-            Transform? anchor = ResolveTransform(ReadMemberValue(ownerValue, "CameraBone")) ?? ownerTransform;
+            Transform? anchor = ResolveTransform(ReadMemberValue(ownerValue, "CameraBone")) ??
+                ownerTransform;
             RectTransform? wheelRect = ResolveWheelRectTransform(wheelValue);
-            RectTransform? parentRect = wheelRect?.parent as RectTransform;
+            Canvas? canvas = wheelRect?.GetComponentInParent<Canvas>();
+            RectTransform? referenceRect = ResolveReferenceRect(wheelRect, canvas);
 
-            if (anchor == null || wheelRect == null || parentRect == null)
+            if (anchor == null || wheelRect == null || referenceRect == null)
             {
                 LogSkipOnce(
                     wheelId,
                     $"contract anchor={BoolText(anchor != null)} wheelRect={BoolText(wheelRect != null)} " +
-                    $"parentRect={BoolText(parentRect != null)} wheelType={Sanitize(wheelValue.GetType().FullName)}");
+                    $"referenceRect={BoolText(referenceRect != null)} " +
+                    $"immediateParent={Sanitize(wheelRect?.parent?.GetType().FullName)} " +
+                    $"wheelType={Sanitize(wheelValue.GetType().FullName)}");
                 return;
             }
 
-            Vector3 screenPoint3 = worldCamera.WorldToScreenPoint(anchor.position);
-            if (screenPoint3.z <= 0.0f)
+            Vector3 projected = worldCamera.WorldToScreenPoint(anchor.position);
+            if (projected.z <= 0.0f)
             {
                 LogSkipOnce(wheelId, "owner-behind-camera");
                 return;
             }
 
-            Canvas? canvas = wheelRect.GetComponentInParent<Canvas>();
-            UnityCamera? uiCamera = canvas != null && canvas.renderMode != RenderMode.ScreenSpaceOverlay
+            UnityCamera? uiCamera = canvas != null &&
+                canvas.renderMode != RenderMode.ScreenSpaceOverlay
                 ? canvas.worldCamera ?? worldCamera
                 : null;
 
-            Vector2 screenPoint = new(
-                screenPoint3.x,
-                screenPoint3.y + VerticalOffsetPixels);
-
-            if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(
-                    parentRect,
-                    screenPoint,
-                    uiCamera,
-                    out Vector2 parentLocalPoint))
+            _layoutEntries.Add(new LayoutEntry(
+                ownerValue,
+                wheelValue,
+                wheelObject,
+                wheelRect,
+                referenceRect,
+                canvas,
+                uiCamera,
+                new Vector2(projected.x, projected.y + VerticalOffsetPixels),
+                wheelId));
+        }
+        catch (Exception exception)
+        {
+            if (!_warnedLayout)
             {
-                LogSkipOnce(wheelId, "screen-to-parent-conversion-failed");
+                _warnedLayout = true;
+                _log.LogWarning(
+                    "[BF-FOLLOWER-LAYOUT] COLLECT_FAILED error=" +
+                    Sanitize(Unwrap(exception).Message) +
+                    " fallback=original-wheel-position");
+            }
+        }
+    }
+
+    private void ApplyAdaptiveSeparation()
+    {
+        if (_layoutEntries.Count < 2)
+        {
+            return;
+        }
+
+        _layoutEntries.Sort((left, right) =>
+            left.ScreenPoint.x.CompareTo(right.ScreenPoint.x));
+
+        LayoutEntry first = _layoutEntries[0];
+        LayoutEntry second = _layoutEntries[1];
+        float distance = second.ScreenPoint.x - first.ScreenPoint.x;
+        if (distance >= MinimumHorizontalSeparationPixels)
+        {
+            return;
+        }
+
+        float midpoint = (first.ScreenPoint.x + second.ScreenPoint.x) * 0.5f;
+        float halfSeparation = MinimumHorizontalSeparationPixels * 0.5f;
+        first.ScreenPoint = new Vector2(
+            midpoint - halfSeparation,
+            first.ScreenPoint.y);
+        second.ScreenPoint = new Vector2(
+            midpoint + halfSeparation,
+            second.ScreenPoint.y);
+        first.Separated = true;
+        second.Separated = true;
+    }
+
+    private void ApplyLayoutEntry(LayoutEntry entry)
+    {
+        try
+        {
+            if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(
+                    entry.ReferenceRect,
+                    entry.ScreenPoint,
+                    entry.UiCamera,
+                    out Vector2 referenceLocalPoint))
+            {
+                LogSkipOnce(entry.WheelId, "screen-to-reference-conversion-failed");
                 return;
             }
 
-            parentLocalPoint = ClampToParent(parentRect, wheelRect, parentLocalPoint);
-            wheelRect.anchoredPosition = parentLocalPoint;
-            wheelRect.localScale = new Vector3(WheelScale, WheelScale, 1.0f);
+            referenceLocalPoint = ClampToReference(
+                entry.ReferenceRect,
+                entry.WheelRect,
+                referenceLocalPoint);
 
-            _activeWheelIds.Add(wheelId);
-            _reportedSkipWheelIds.Remove(wheelId);
+            entry.WheelRect.position = entry.ReferenceRect.TransformPoint(
+                new Vector3(referenceLocalPoint.x, referenceLocalPoint.y, 0.0f));
+            entry.WheelRect.localScale = new Vector3(WheelScale, WheelScale, 1.0f);
 
-            if (_boundWheelIds.Add(wheelId))
+            _activeWheelIds.Add(entry.WheelId);
+            _reportedSkipWheelIds.Remove(entry.WheelId);
+
+            if (_boundWheelIds.Add(entry.WheelId))
             {
                 _log.LogInfo(
-                    $"[BF-FOLLOWER-LAYOUT] BOUND owner={FormatUnityObject(ownerValue)} " +
-                    $"wheel={FormatUnityObject(wheelValue)} mode=screen-to-anchored-position " +
-                    $"canvas={Sanitize(canvas?.name)} renderMode={canvas?.renderMode.ToString() ?? "none"} " +
-                    $"parent={Sanitize(parentRect.name)}");
+                    $"[BF-FOLLOWER-LAYOUT] BOUND owner={FormatUnityObject(entry.Owner)} " +
+                    $"wheel={FormatUnityObject(entry.Wheel)} mode=screen-to-reference-world " +
+                    $"canvas={Sanitize(entry.Canvas?.name)} " +
+                    $"renderMode={entry.Canvas?.renderMode.ToString() ?? "none"} " +
+                    $"reference={Sanitize(entry.ReferenceRect.name)} " +
+                    $"immediateParent={Sanitize(entry.WheelRect.parent?.GetType().FullName)} " +
+                    $"separated={BoolText(entry.Separated)} scale=0.56");
             }
 
             _warnedLayout = false;
@@ -242,6 +318,29 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
         }
     }
 
+    private static RectTransform? ResolveReferenceRect(
+        RectTransform? wheelRect,
+        Canvas? canvas)
+    {
+        if (canvas?.transform is RectTransform canvasRect)
+        {
+            return canvasRect;
+        }
+
+        Transform? current = wheelRect?.parent;
+        while (current != null)
+        {
+            if (current is RectTransform rect)
+            {
+                return rect;
+            }
+
+            current = current.parent;
+        }
+
+        return null;
+    }
+
     private static RectTransform? ResolveWheelRectTransform(object wheel)
     {
         Transform? directTransform = ResolveTransform(wheel);
@@ -255,12 +354,9 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
             foreach (FieldInfo field in current.GetFields(
                          InstanceFlags | BindingFlags.DeclaredOnly))
             {
-                if (!typeof(RectTransform).IsAssignableFrom(field.FieldType))
-                {
-                    continue;
-                }
-
-                if (field.GetValue(wheel) is RectTransform rect && rect != null)
+                if (typeof(RectTransform).IsAssignableFrom(field.FieldType) &&
+                    field.GetValue(wheel) is RectTransform rect &&
+                    rect != null)
                 {
                     return rect;
                 }
@@ -269,13 +365,10 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
             foreach (PropertyInfo property in current.GetProperties(
                          InstanceFlags | BindingFlags.DeclaredOnly))
             {
-                if (property.GetIndexParameters().Length != 0 ||
-                    !typeof(RectTransform).IsAssignableFrom(property.PropertyType))
-                {
-                    continue;
-                }
-
-                if (property.GetValue(wheel) is RectTransform rect && rect != null)
+                if (property.GetIndexParameters().Length == 0 &&
+                    typeof(RectTransform).IsAssignableFrom(property.PropertyType) &&
+                    property.GetValue(wheel) is RectTransform rect &&
+                    rect != null)
                 {
                     return rect;
                 }
@@ -295,21 +388,21 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
         return ReadMemberValue(instance, "transform") as Transform;
     }
 
-    private static Vector2 ClampToParent(
-        RectTransform parentRect,
+    private static Vector2 ClampToReference(
+        RectTransform referenceRect,
         RectTransform wheelRect,
         Vector2 position)
     {
-        Rect parentBounds = parentRect.rect;
+        Rect referenceBounds = referenceRect.rect;
         Rect wheelBounds = wheelRect.rect;
 
         float halfWidth = Math.Max(0.0f, wheelBounds.width * WheelScale * 0.5f);
         float halfHeight = Math.Max(0.0f, wheelBounds.height * WheelScale * 0.5f);
 
-        float minimumX = parentBounds.xMin + halfWidth + EdgeMargin;
-        float maximumX = parentBounds.xMax - halfWidth - EdgeMargin;
-        float minimumY = parentBounds.yMin + halfHeight + EdgeMargin;
-        float maximumY = parentBounds.yMax - halfHeight - EdgeMargin;
+        float minimumX = referenceBounds.xMin + halfWidth + EdgeMargin;
+        float maximumX = referenceBounds.xMax - halfWidth - EdgeMargin;
+        float minimumY = referenceBounds.yMin + halfHeight + EdgeMargin;
+        float maximumY = referenceBounds.yMax - halfHeight - EdgeMargin;
 
         if (minimumX <= maximumX)
         {
@@ -377,6 +470,7 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
         _boundWheelIds.Clear();
         _reportedSkipWheelIds.Clear();
         _staleWheelIds.Clear();
+        _layoutEntries.Clear();
     }
 
     private static object? ReadDictionaryEntryValue(object? entry)
@@ -405,20 +499,27 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
 
         for (Type? current = instance.GetType(); current != null; current = current.BaseType)
         {
-            FieldInfo? field = current.GetField(
-                memberName,
-                InstanceFlags | BindingFlags.DeclaredOnly);
-            if (field != null)
+            try
             {
-                return field.GetValue(instance);
-            }
+                FieldInfo? field = current.GetField(
+                    memberName,
+                    InstanceFlags | BindingFlags.DeclaredOnly);
+                if (field != null)
+                {
+                    return field.GetValue(instance);
+                }
 
-            PropertyInfo? property = current.GetProperty(
-                memberName,
-                InstanceFlags | BindingFlags.DeclaredOnly);
-            if (property != null && property.GetIndexParameters().Length == 0)
+                PropertyInfo? property = current.GetProperty(
+                    memberName,
+                    InstanceFlags | BindingFlags.DeclaredOnly);
+                if (property != null && property.GetIndexParameters().Length == 0)
+                {
+                    return property.GetValue(instance);
+                }
+            }
+            catch
             {
-                return property.GetValue(instance);
+                return null;
             }
         }
 
@@ -453,6 +554,42 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
         return string.IsNullOrWhiteSpace(value)
             ? "<empty>"
             : value.Replace('\r', ' ').Replace('\n', ' ').Replace('|', '/');
+    }
+
+    private sealed class LayoutEntry
+    {
+        internal LayoutEntry(
+            object? owner,
+            object wheel,
+            UnityEngine.Object wheelObject,
+            RectTransform wheelRect,
+            RectTransform referenceRect,
+            Canvas? canvas,
+            UnityCamera? uiCamera,
+            Vector2 screenPoint,
+            int wheelId)
+        {
+            Owner = owner;
+            Wheel = wheel;
+            WheelObject = wheelObject;
+            WheelRect = wheelRect;
+            ReferenceRect = referenceRect;
+            Canvas = canvas;
+            UiCamera = uiCamera;
+            ScreenPoint = screenPoint;
+            WheelId = wheelId;
+        }
+
+        internal object? Owner { get; }
+        internal object Wheel { get; }
+        internal UnityEngine.Object WheelObject { get; }
+        internal RectTransform WheelRect { get; }
+        internal RectTransform ReferenceRect { get; }
+        internal Canvas? Canvas { get; }
+        internal UnityCamera? UiCamera { get; }
+        internal Vector2 ScreenPoint { get; set; }
+        internal int WheelId { get; }
+        internal bool Separated { get; set; }
     }
 
     private sealed class SessionContract
