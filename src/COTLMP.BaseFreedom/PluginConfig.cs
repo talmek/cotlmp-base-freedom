@@ -52,9 +52,9 @@ internal sealed class PluginConfig
             config.Bind("Diagnostics", "LogAllCamerasEverySnapshot", false, "Registra todas as câmeras em todos os snapshots. Por padrão, o inventário completo ocorre apenas uma vez por cena."),
             config.Bind("Diagnostics", "LogGenericPlayerCandidates", false, "Registra a busca heurística ampla por objetos relacionados a jogadores. Pode gerar milhares de linhas."),
             config.Bind("Diagnostics", "LogFocusedRuntimeState", true, "Registra jogadores reais, câmera principal, slots COTLMP e atribuições Rewired."),
-            config.Bind("Base Camera", "Enabled", false, "Ativa a câmera dinâmica. Permanece desligada até a primeira implementação validada."),
-            config.Bind("Base Camera", "MinimumZoom", 1.0f, "Zoom mínimo permitido."),
-            config.Bind("Base Camera", "MaximumZoom", 2.4f, "Zoom máximo permitido."),
-            config.Bind("Base Camera", "ZoomMargin", 3.0f, "Margem adicional ao calcular os limites dos jogadores."));
+            config.Bind("Base Camera", "Enabled", false, "Ativa o protótipo de ampliação do limite de zoom somente na base e com pelo menos dois jogadores ativos."),
+            config.Bind("Base Camera", "MinimumZoom", 1.0f, "Multiplicador aplicado ao MinZoom original da câmera. O valor 1 preserva o comportamento original."),
+            config.Bind("Base Camera", "MaximumZoom", 2.4f, "Multiplicador aplicado ao MaxZoom original da câmera. O valor 2.4 transforma o limite observado de 13 em aproximadamente 31.2 antes da margem."),
+            config.Bind("Base Camera", "ZoomMargin", 3.0f, "Margem absoluta somada ao MaxZoom calculado para evitar que jogadores fiquem encostados nas bordas."));
     }
 }
