@@ -33,7 +33,7 @@ if (-not [string]::IsNullOrWhiteSpace($outputDirectory)) {
 $allLogLines = @(Get-Content -LiteralPath $logPath)
 $sessionStartIndex = 0
 for ($index = $allLogLines.Count - 1; $index -ge 0; $index--) {
-    if ($allLogLines[$index] -match 'Carregando COTLMP Base Freedom v0\.4\.0|Loading \[COTLMP Base Freedom 0\.4\.0\]') {
+    if ($allLogLines[$index] -match 'Carregando COTLMP Base Freedom v\d+\.\d+\.\d+|Loading \[COTLMP Base Freedom \d+\.\d+\.\d+\]') {
         $sessionStartIndex = $index
         break
     }
@@ -47,16 +47,25 @@ else {
 }
 
 $relevantLines = @($sessionLines | Where-Object {
-    $_ -match '\[BF-INTERACT\]|\[BF-CAMERA\]|\[BF-INPUT\]|COTLMP Base Freedom|Exception|Error|Warning'
+    $_ -match '\[BF-INTERACT\]|\[BF-METHOD\]|\[BF-CAMERA\]|\[BF-INPUT\]|COTLMP Base Freedom|Exception|Error|Warning'
 })
 
-$configSection = [System.Collections.Generic.List[string]]::new()
-if (Test-Path -LiteralPath $configPath) {
+function Read-ConfigSection {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$SectionName
+    )
+
+    $sectionLines = [System.Collections.Generic.List[string]]::new()
+    if (-not (Test-Path -LiteralPath $configPath)) {
+        return $sectionLines
+    }
+
     $insideSection = $false
     foreach ($line in Get-Content -LiteralPath $configPath) {
-        if ($line.Trim() -eq '[Interaction Recorder]') {
+        if ($line.Trim() -eq "[$SectionName]") {
             $insideSection = $true
-            [void]$configSection.Add($line)
+            [void]$sectionLines.Add($line)
             continue
         }
 
@@ -65,10 +74,15 @@ if (Test-Path -LiteralPath $configPath) {
         }
 
         if ($insideSection) {
-            [void]$configSection.Add($line)
+            [void]$sectionLines.Add($line)
         }
     }
+
+    return $sectionLines
 }
+
+$diagnosticsConfigSection = Read-ConfigSection -SectionName 'Diagnostics'
+$interactionConfigSection = Read-ConfigSection -SectionName 'Interaction Recorder'
 
 $pluginDlls = @()
 if (Test-Path -LiteralPath $pluginsPath) {
@@ -93,8 +107,11 @@ $content = @(
     'Installed relevant plugin DLLs:',
     ($pluginDlls | ForEach-Object { "- $_" }),
     '',
+    'Runtime Diagnostics config:',
+    $(if ($diagnosticsConfigSection.Count -gt 0) { $diagnosticsConfigSection } else { '<section not found>' }),
+    '',
     'Interaction Recorder config:',
-    $(if ($configSection.Count -gt 0) { $configSection } else { '<section not found>' }),
+    $(if ($interactionConfigSection.Count -gt 0) { $interactionConfigSection } else { '<section not found>' }),
     '',
     'Relevant session log lines:',
     $relevantLines
