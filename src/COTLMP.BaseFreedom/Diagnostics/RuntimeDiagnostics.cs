@@ -5,6 +5,7 @@ using System.Linq;
 using BepInEx.Logging;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using UnityCamera = UnityEngine.Camera;
 
 namespace COTLMP.BaseFreedom.Diagnostics;
 
@@ -148,7 +149,7 @@ internal sealed class RuntimeDiagnostics : IDisposable
 
     private void LogCameras(bool activeOnly)
     {
-        Camera[] cameras = Resources.FindObjectsOfTypeAll<Camera>()
+        UnityCamera[] cameras = Resources.FindObjectsOfTypeAll<UnityCamera>()
             .Where(IsRuntimeCamera)
             .Where(camera => !activeOnly || (camera.gameObject.activeInHierarchy && camera.enabled))
             .OrderBy(camera => camera.gameObject.scene.name, StringComparer.OrdinalIgnoreCase)
@@ -158,13 +159,13 @@ internal sealed class RuntimeDiagnostics : IDisposable
 
         _log.LogInfo($"[BF-DIAG] CAMERAS count={cameras.Length} activeOnly={activeOnly}");
 
-        foreach (Camera camera in cameras)
+        foreach (UnityCamera camera in cameras)
         {
             LogCamera(camera);
         }
     }
 
-    private void LogCamera(Camera camera)
+    private void LogCamera(UnityCamera camera)
     {
         try
         {
@@ -172,7 +173,7 @@ internal sealed class RuntimeDiagnostics : IDisposable
             string componentTypes = string.Join(
                 ",",
                 camera.GetComponents<Component>()
-                    .Where(component => component != null && component is not Transform && component is not Camera)
+                    .Where(component => component != null && component is not Transform && component is not UnityCamera)
                     .Select(component => component.GetType().FullName ?? component.GetType().Name)
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
@@ -260,7 +261,7 @@ internal sealed class RuntimeDiagnostics : IDisposable
         }
     }
 
-    private static bool IsRuntimeCamera(Camera camera)
+    private static bool IsRuntimeCamera(UnityCamera camera)
     {
         if (camera == null)
         {
