@@ -5,7 +5,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>COTLMP.BaseFreedom</AssemblyName>
     <RootNamespace>COTLMP.BaseFreedom</RootNamespace>
-    <Version>0.8.1</Version>
+    <Version>0.8.2</Version>
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
     <GameReferencesDir>$(MSBuildThisFileDirectory)..\..\references-local\Managed</GameReferencesDir>
@@ -47,6 +47,10 @@
       <HintPath>$(GameReferencesDir)\UnityEngine.CoreModule.dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <Reference Include="UnityEngine.UIModule">
+      <HintPath>$(GameReferencesDir)\UnityEngine.UIModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
   </ItemGroup>
 
   <Target Name="ValidateLocalReferences" BeforeTargets="ResolveReferences">
@@ -54,5 +58,6 @@
     <Error Condition="!Exists('$(BepInExReferencesDir)\0Harmony.dll')" Text="0Harmony.dll was not found. Run tools/setup-references.ps1." />
     <Error Condition="!Exists('$(GameReferencesDir)\UnityEngine.dll')" Text="UnityEngine.dll was not found. Run tools/setup-references.ps1." />
     <Error Condition="!Exists('$(GameReferencesDir)\UnityEngine.CoreModule.dll')" Text="UnityEngine.CoreModule.dll was not found. Run tools/setup-references.ps1." />
+    <Error Condition="!Exists('$(GameReferencesDir)\UnityEngine.UIModule.dll')" Text="UnityEngine.UIModule.dll was not found. Run tools/setup-references.ps1." />
   </Target>
 </Project>
