@@ -12,11 +12,11 @@ namespace COTLMP.BaseFreedom.Diagnostics;
 internal sealed class InteractionRecorder : IDisposable
 {
     private const string BaseScenePrefix = "Base Biome";
-    private const int MaximumMemberValues = 12;
+    private const int MaximumMemberValues = 16;
     private const int MaximumValueLength = 160;
     private const int MaximumObjectsInspectedPerTick = 32;
     private const int MaximumChangesLoggedPerTick = 20;
-    private const float DiscoveryIntervalSeconds = 8.0f;
+    private const float DiscoveryIntervalSeconds = 3.0f;
     private const float InitialDiscoveryDelaySeconds = 1.5f;
 
     private static readonly BindingFlags InstanceFlags =
@@ -24,9 +24,10 @@ internal sealed class InteractionRecorder : IDisposable
 
     private static readonly string[] RelevantMemberTerms =
     {
-        "owner", "player", "input", "open", "active", "selected", "seed", "plant", "farm",
-        "follower", "interaction", "dialog", "conversation", "menu", "camera", "target", "lock",
-        "freeze", "state", "current", "close", "visible"
+        "owner", "player", "coop", "input", "open", "active", "selected", "seed", "plant",
+        "farm", "crop", "plot", "follower", "interaction", "dialog", "conversation", "menu",
+        "camera", "target", "lock", "freeze", "state", "current", "close", "visible", "choice",
+        "index", "item", "mode"
     };
 
     private static readonly string[] ExcludedNamespacePrefixes =
@@ -39,11 +40,28 @@ internal sealed class InteractionRecorder : IDisposable
         "System."
     };
 
+    private static readonly string[] FarmingTerms =
+    {
+        "seed", "plant", "farm", "crop", "fertili", "watering", "waterplot", "soil", "plot"
+    };
+
+    private static readonly string[] FollowerTerms =
+    {
+        "follower", "bless", "thought", "mind", "loyal", "inspire", "intimidate", "confess"
+    };
+
+    private static readonly string[] ConversationTerms =
+    {
+        "dialog", "dialogue", "conversation", "speech", "choice", "radial", "interactionmenu",
+        "followercommand", "commandmenu"
+    };
+
     private readonly ManualLogSource _log;
     private readonly PluginConfig _config;
     private readonly Dictionary<int, TrackedBehaviour> _tracked = new();
     private readonly List<int> _trackedOrder = new();
     private readonly Dictionary<Type, FieldInfo[]> _fieldCache = new();
+    private readonly HashSet<string> _reportedTypes = new(StringComparer.OrdinalIgnoreCase);
 
     private float _nextCaptureAt;
     private float _nextDiscoveryAt;
@@ -71,7 +89,7 @@ internal sealed class InteractionRecorder : IDisposable
         _nextDiscoveryAt = Time.unscaledTime + InitialDiscoveryDelaySeconds;
 
         _log.LogInfo(
-            "[BF-INTERACT] Recorder iniciado em modo incremental. Apenas observa estados; nenhum valor do jogo é modificado.");
+            "[BF-INTERACT] Recorder focal iniciado. Somente plantio, seguidores, diálogos e câmera são acompanhados; nenhum valor do jogo é modificado.");
     }
 
     internal void Tick()
@@ -106,7 +124,7 @@ internal sealed class InteractionRecorder : IDisposable
 
         if (now >= _nextDiscoveryAt)
         {
-            DiscoverRelevantObjects(activeScene);
+            RefreshFocusedTargets(activeScene);
             _nextDiscoveryAt = now + DiscoveryIntervalSeconds;
         }
 
@@ -131,7 +149,7 @@ internal sealed class InteractionRecorder : IDisposable
         ResetTracking("dispose");
         _fieldCache.Clear();
         _started = false;
-        _log.LogInfo("[BF-INTERACT] Recorder encerrado.");
+        _log.LogInfo("[BF-INTERACT] Recorder focal encerrado.");
     }
 
     private void OnActiveSceneChanged(Scene previousScene, Scene nextScene)
@@ -148,14 +166,13 @@ internal sealed class InteractionRecorder : IDisposable
         }
     }
 
-    private void DiscoverRelevantObjects(Scene activeScene)
+    private void RefreshFocusedTargets(Scene activeScene)
     {
         try
         {
-            string[] keywords = ParseKeywords(_config.InteractionRecorderKeywords.Value);
+            string[] extraKeywords = ParseKeywords(_config.InteractionRecorderKeywords.Value);
             int maximumObjects = Math.Max(10, _config.InteractionRecorderMaximumObjects.Value);
-            int removed = RemoveDestroyedOrForeignObjects(activeScene);
-            var candidates = new List<MonoBehaviour>();
+            var candidates = new List<Candidate>();
 
             foreach (MonoBehaviour behaviour in Resources.FindObjectsOfTypeAll<MonoBehaviour>())
             {
@@ -167,13 +184,18 @@ internal sealed class InteractionRecorder : IDisposable
                     }
 
                     Type type = behaviour.GetType();
-                    string typeName = type.FullName ?? type.Name;
-                    if (!IsRelevantType(typeName, type.Name, keywords))
+                    string fullTypeName = type.FullName ?? type.Name;
+                    if (!TryGetCategory(fullTypeName, type.Name, extraKeywords, out TargetCategory category))
                     {
                         continue;
                     }
 
-                    candidates.Add(behaviour);
+                    candidates.Add(new Candidate(
+                        behaviour,
+                        behaviour.GetInstanceID(),
+                        fullTypeName,
+                        category,
+                        GetCandidatePriority(behaviour, type.Name, category)));
                 }
                 catch
                 {
@@ -183,35 +205,66 @@ internal sealed class InteractionRecorder : IDisposable
 
             candidates.Sort(CompareCandidates);
 
-            int added = 0;
-            foreach (MonoBehaviour behaviour in candidates)
+            int selectedCount = Math.Min(maximumObjects, candidates.Count);
+            var selectedIds = new HashSet<int>();
+            var selectedOrder = new List<int>(selectedCount);
+            var categoryCounts = new Dictionary<TargetCategory, int>();
+
+            for (int index = 0; index < selectedCount; index++)
             {
-                if (_tracked.Count >= maximumObjects)
+                Candidate candidate = candidates[index];
+                selectedIds.Add(candidate.InstanceId);
+                selectedOrder.Add(candidate.InstanceId);
+
+                if (!categoryCounts.TryGetValue(candidate.Category, out int count))
                 {
-                    break;
+                    count = 0;
                 }
 
-                int instanceId;
-                try
-                {
-                    instanceId = behaviour.GetInstanceID();
-                }
-                catch
+                categoryCounts[candidate.Category] = count + 1;
+            }
+
+            int evicted = EvictUnselectedTargets(selectedIds);
+            int added = 0;
+
+            for (int index = 0; index < selectedCount; index++)
+            {
+                Candidate candidate = candidates[index];
+                if (_tracked.ContainsKey(candidate.InstanceId))
                 {
                     continue;
                 }
 
+                string path = GetHierarchyPath(candidate.Behaviour.transform);
+                string snapshot = BuildSnapshot(candidate.Behaviour);
+                _tracked[candidate.InstanceId] = new TrackedBehaviour(
+                    candidate.Behaviour,
+                    candidate.TypeName,
+                    path,
+                    candidate.Category,
+                    snapshot);
+                added++;
+
+                string reportKey = $"{candidate.Category}:{candidate.TypeName}";
+                if (_reportedTypes.Add(reportKey))
+                {
+                    _log.LogInfo(
+                        $"[BF-INTERACT] TARGET_TYPE category={candidate.Category} type={Sanitize(candidate.TypeName)}");
+                }
+            }
+
+            _trackedOrder.Clear();
+            foreach (int instanceId in selectedOrder)
+            {
                 if (_tracked.ContainsKey(instanceId))
                 {
-                    continue;
+                    _trackedOrder.Add(instanceId);
                 }
+            }
 
-                string typeName = behaviour.GetType().FullName ?? behaviour.GetType().Name;
-                string path = GetHierarchyPath(behaviour.transform);
-                string snapshot = BuildSnapshot(behaviour);
-                _tracked[instanceId] = new TrackedBehaviour(behaviour, typeName, path, snapshot);
-                _trackedOrder.Add(instanceId);
-                added++;
+            if (_scanCursor >= _trackedOrder.Count)
+            {
+                _scanCursor = 0;
             }
 
             if (!_baselineEstablished)
@@ -219,26 +272,37 @@ internal sealed class InteractionRecorder : IDisposable
                 _baselineEstablished = true;
                 _scanCursor = 0;
                 _nextCaptureAt = Time.unscaledTime + Mathf.Max(0.25f, _config.InteractionRecorderIntervalSeconds.Value);
-
-                _log.LogInfo(
-                    $"[BF-INTERACT] BASELINE_READY scene={Sanitize(activeScene.name)} candidates={candidates.Count} " +
-                    $"tracked={_tracked.Count} skipped={Math.Max(0, candidates.Count - _tracked.Count)} " +
-                    $"memberValues={_config.InteractionRecorderLogMemberValues.Value}");
-                return;
             }
 
-            if (added > 0 || removed > 0 || candidates.Count > maximumObjects)
-            {
-                _log.LogInfo(
-                    $"[BF-INTERACT] DISCOVERY scene={Sanitize(activeScene.name)} candidates={candidates.Count} " +
-                    $"tracked={_tracked.Count} added={added} removed={removed} " +
-                    $"truncated={candidates.Count > maximumObjects}");
-            }
+            _log.LogInfo(
+                $"[BF-INTERACT] TARGET_SET scene={Sanitize(activeScene.name)} candidates={candidates.Count} " +
+                $"tracked={_tracked.Count} added={added} evicted={evicted} truncated={candidates.Count > maximumObjects} " +
+                $"categories={FormatCategoryCounts(categoryCounts)}");
         }
         catch (Exception exception)
         {
-            _log.LogWarning($"[BF-INTERACT] Falha na descoberta incremental: {exception.Message}");
+            _log.LogWarning($"[BF-INTERACT] Falha na renovação dos alvos focais: {exception.Message}");
         }
+    }
+
+    private int EvictUnselectedTargets(HashSet<int> selectedIds)
+    {
+        var idsToRemove = new List<int>();
+
+        foreach (KeyValuePair<int, TrackedBehaviour> pair in _tracked)
+        {
+            if (pair.Value.Behaviour == null || !selectedIds.Contains(pair.Key))
+            {
+                idsToRemove.Add(pair.Key);
+            }
+        }
+
+        foreach (int instanceId in idsToRemove)
+        {
+            _tracked.Remove(instanceId);
+        }
+
+        return idsToRemove.Count;
     }
 
     private void CaptureTrackedChanges(Scene activeScene, float now)
@@ -299,8 +363,9 @@ internal sealed class InteractionRecorder : IDisposable
             if (changed <= MaximumChangesLoggedPerTick)
             {
                 _log.LogInfo(
-                    $"[BF-INTERACT] OBJECT_CHANGED id={instanceId} type={Sanitize(tracked.TypeName)} " +
-                    $"object={Sanitize(behaviour.gameObject.name)} path={Sanitize(tracked.Path)} {currentSnapshot}");
+                    $"[BF-INTERACT] OBJECT_CHANGED id={instanceId} category={tracked.Category} " +
+                    $"type={Sanitize(tracked.TypeName)} object={Sanitize(behaviour.gameObject.name)} " +
+                    $"path={Sanitize(tracked.Path)} {currentSnapshot}");
             }
             else
             {
@@ -314,33 +379,6 @@ internal sealed class InteractionRecorder : IDisposable
                 $"[BF-INTERACT] CAPTURE time={Format(now)} scene={Sanitize(activeScene.name)} " +
                 $"tracked={_tracked.Count} inspected={inspected} changes={changed} suppressed={suppressedChanges}");
         }
-    }
-
-    private int RemoveDestroyedOrForeignObjects(Scene activeScene)
-    {
-        var idsToRemove = new List<int>();
-
-        foreach (KeyValuePair<int, TrackedBehaviour> pair in _tracked)
-        {
-            MonoBehaviour behaviour = pair.Value.Behaviour;
-            if (behaviour == null || behaviour.gameObject.scene != activeScene)
-            {
-                idsToRemove.Add(pair.Key);
-            }
-        }
-
-        foreach (int instanceId in idsToRemove)
-        {
-            _tracked.Remove(instanceId);
-            _trackedOrder.Remove(instanceId);
-        }
-
-        if (_scanCursor >= _trackedOrder.Count)
-        {
-            _scanCursor = 0;
-        }
-
-        return idsToRemove.Count;
     }
 
     private string BuildSnapshot(MonoBehaviour behaviour)
@@ -363,20 +401,20 @@ internal sealed class InteractionRecorder : IDisposable
 
             foreach (FieldInfo field in type.GetFields(InstanceFlags))
             {
-                if (field.IsStatic || !MatchesRelevantMember(field.Name))
+                if (!field.IsStatic && MatchesRelevantMember(field.Name))
                 {
-                    continue;
-                }
-
-                relevantFields.Add(field);
-                if (relevantFields.Count >= MaximumMemberValues)
-                {
-                    break;
+                    relevantFields.Add(field);
                 }
             }
 
             relevantFields.Sort((left, right) =>
                 StringComparer.OrdinalIgnoreCase.Compare(left.Name, right.Name));
+
+            if (relevantFields.Count > MaximumMemberValues)
+            {
+                relevantFields.RemoveRange(MaximumMemberValues, relevantFields.Count - MaximumMemberValues);
+            }
+
             fields = relevantFields.ToArray();
             _fieldCache[type] = fields;
         }
@@ -402,77 +440,130 @@ internal sealed class InteractionRecorder : IDisposable
         return string.Join(";", values);
     }
 
-    private static int CompareCandidates(MonoBehaviour left, MonoBehaviour right)
-    {
-        int priorityComparison = GetCandidatePriority(left).CompareTo(GetCandidatePriority(right));
-        if (priorityComparison != 0)
-        {
-            return priorityComparison;
-        }
-
-        return left.GetInstanceID().CompareTo(right.GetInstanceID());
-    }
-
-    private static int GetCandidatePriority(MonoBehaviour behaviour)
-    {
-        string typeName = behaviour.GetType().Name;
-        int priority;
-
-        if (typeName.StartsWith("Interaction_", StringComparison.OrdinalIgnoreCase) ||
-            typeName.IndexOf("Interaction", StringComparison.OrdinalIgnoreCase) >= 0)
-        {
-            priority = 0;
-        }
-        else if (ContainsAny(typeName, "farm", "seed", "plant"))
-        {
-            priority = 10;
-        }
-        else if (ContainsAny(typeName, "follower", "bless", "thought", "mind"))
-        {
-            priority = 20;
-        }
-        else if (ContainsAny(typeName, "dialog", "conversation", "menu"))
-        {
-            priority = 30;
-        }
-        else if (ContainsAny(typeName, "camera", "zoom"))
-        {
-            priority = 40;
-        }
-        else
-        {
-            priority = 50;
-        }
-
-        return behaviour.gameObject.activeInHierarchy ? priority : priority + 5;
-    }
-
-    private static bool IsRelevantType(string fullTypeName, string simpleTypeName, IReadOnlyCollection<string> keywords)
+    private static bool TryGetCategory(
+        string fullTypeName,
+        string simpleTypeName,
+        IReadOnlyCollection<string> extraKeywords,
+        out TargetCategory category)
     {
         foreach (string prefix in ExcludedNamespacePrefixes)
         {
             if (fullTypeName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
             {
+                category = TargetCategory.Extra;
                 return false;
             }
         }
 
-        if (simpleTypeName.Equals("CameraFollowTarget", StringComparison.OrdinalIgnoreCase) ||
-            simpleTypeName.Equals("SimpleSetCamera", StringComparison.OrdinalIgnoreCase) ||
-            simpleTypeName.Equals("PlayerFarming", StringComparison.OrdinalIgnoreCase))
+        if (simpleTypeName.Equals("PlayerFarming", StringComparison.OrdinalIgnoreCase) ||
+            ContainsAny(simpleTypeName, FarmingTerms))
         {
+            category = TargetCategory.Farming;
             return true;
         }
 
-        foreach (string keyword in keywords)
+        if (ContainsAny(simpleTypeName, FollowerTerms))
         {
+            category = TargetCategory.Follower;
+            return true;
+        }
+
+        if (ContainsAny(simpleTypeName, ConversationTerms))
+        {
+            category = TargetCategory.Conversation;
+            return true;
+        }
+
+        if (simpleTypeName.Equals("CameraFollowTarget", StringComparison.OrdinalIgnoreCase) ||
+            simpleTypeName.Equals("SimpleSetCamera", StringComparison.OrdinalIgnoreCase))
+        {
+            category = TargetCategory.Camera;
+            return true;
+        }
+
+        foreach (string keyword in extraKeywords)
+        {
+            if (keyword.Equals("interaction", StringComparison.OrdinalIgnoreCase) ||
+                keyword.Equals("camera", StringComparison.OrdinalIgnoreCase) ||
+                keyword.Equals("menu", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
             if (simpleTypeName.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0)
             {
+                category = TargetCategory.Extra;
                 return true;
             }
         }
 
+        category = TargetCategory.Extra;
         return false;
+    }
+
+    private static int GetCandidatePriority(MonoBehaviour behaviour, string simpleTypeName, TargetCategory category)
+    {
+        int priority;
+
+        switch (category)
+        {
+            case TargetCategory.Farming:
+                priority = simpleTypeName.Equals("PlayerFarming", StringComparison.OrdinalIgnoreCase) ? 0 : 10;
+                break;
+            case TargetCategory.Follower:
+                priority = 30;
+                break;
+            case TargetCategory.Conversation:
+                priority = 50;
+                break;
+            case TargetCategory.Camera:
+                priority = 70;
+                break;
+            default:
+                priority = 100;
+                break;
+        }
+
+        if (behaviour.gameObject.activeInHierarchy)
+        {
+            priority -= 8;
+        }
+
+        if (behaviour.enabled)
+        {
+            priority -= 1;
+        }
+
+        return priority;
+    }
+
+    private static int CompareCandidates(Candidate left, Candidate right)
+    {
+        int priorityComparison = left.Priority.CompareTo(right.Priority);
+        if (priorityComparison != 0)
+        {
+            return priorityComparison;
+        }
+
+        int typeComparison = StringComparer.OrdinalIgnoreCase.Compare(left.TypeName, right.TypeName);
+        if (typeComparison != 0)
+        {
+            return typeComparison;
+        }
+
+        return left.InstanceId.CompareTo(right.InstanceId);
+    }
+
+    private static string FormatCategoryCounts(Dictionary<TargetCategory, int> counts)
+    {
+        var parts = new List<string>();
+        foreach (TargetCategory category in Enum.GetValues(typeof(TargetCategory)))
+        {
+            counts.TryGetValue(category, out int count);
+            parts.Add($"{category}:{count}");
+        }
+
+        return string.Join(",", parts);
     }
 
     private static string FormatValue(object? value)
@@ -533,6 +624,7 @@ internal sealed class InteractionRecorder : IDisposable
 
         _tracked.Clear();
         _trackedOrder.Clear();
+        _reportedTypes.Clear();
         _scanCursor = 0;
         _recordingBaseScene = false;
         _baselineEstablished = false;
@@ -541,7 +633,7 @@ internal sealed class InteractionRecorder : IDisposable
     private static string[] ParseKeywords(string? configuredKeywords)
     {
         string source = string.IsNullOrWhiteSpace(configuredKeywords)
-            ? "seed,plant,farm,follower,interaction,dialog,conversation,menu,camera,zoom,bless,thought,mind"
+            ? "seed,plant,farm,crop,follower,dialog,conversation,bless,thought,mind"
             : configuredKeywords;
 
         string[] rawKeywords = source.Split(new[] { ',', ';', '|' }, StringSplitOptions.RemoveEmptyEntries);
@@ -561,7 +653,7 @@ internal sealed class InteractionRecorder : IDisposable
         return result;
     }
 
-    private static bool ContainsAny(string value, params string[] terms)
+    private static bool ContainsAny(string value, IReadOnlyCollection<string> terms)
     {
         foreach (string term in terms)
         {
@@ -627,19 +719,58 @@ internal sealed class InteractionRecorder : IDisposable
             : value.Replace('\r', ' ').Replace('\n', ' ').Replace('|', '/');
     }
 
+    private enum TargetCategory
+    {
+        Farming,
+        Follower,
+        Conversation,
+        Camera,
+        Extra
+    }
+
+    private sealed class Candidate
+    {
+        internal Candidate(
+            MonoBehaviour behaviour,
+            int instanceId,
+            string typeName,
+            TargetCategory category,
+            int priority)
+        {
+            Behaviour = behaviour;
+            InstanceId = instanceId;
+            TypeName = typeName;
+            Category = category;
+            Priority = priority;
+        }
+
+        internal MonoBehaviour Behaviour { get; }
+        internal int InstanceId { get; }
+        internal string TypeName { get; }
+        internal TargetCategory Category { get; }
+        internal int Priority { get; }
+    }
+
     private sealed class TrackedBehaviour
     {
-        internal TrackedBehaviour(MonoBehaviour behaviour, string typeName, string path, string lastSnapshot)
+        internal TrackedBehaviour(
+            MonoBehaviour behaviour,
+            string typeName,
+            string path,
+            TargetCategory category,
+            string lastSnapshot)
         {
             Behaviour = behaviour;
             TypeName = typeName;
             Path = path;
+            Category = category;
             LastSnapshot = lastSnapshot;
         }
 
         internal MonoBehaviour Behaviour { get; }
         internal string TypeName { get; }
         internal string Path { get; }
+        internal TargetCategory Category { get; }
         internal string LastSnapshot { get; set; }
     }
 }
