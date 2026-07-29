@@ -65,16 +65,17 @@ $targetFileNames = @(
     'UISubmenuBase.cs',
     'ItemSelector.cs',
     'GenericInventoryItem.cs',
+    'UIInventoryItem.cs',
     'UIMenuControlPrompts.cs',
 
     # Navigation and player-specific UI input.
     'UINavigatorNew.cs',
     'UINavigator.cs',
-    'UINavigatorSelectable.cs',
     'IMMSelectable.cs',
     'MMButton.cs',
     'InputManager.cs',
-    'InputManager_UI.cs',
+    'RewiredUIInputSource.cs',
+    'GeneralInputSource.cs',
     'CoopIndicatorIcon.cs',
 
     # Followers and global conversation camera.
