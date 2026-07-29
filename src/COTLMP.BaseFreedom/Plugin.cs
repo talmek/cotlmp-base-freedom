@@ -14,7 +14,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "com.kauay.cotlmp.basefreedom";
     public const string PluginName = "COTLMP Base Freedom";
-    public const string PluginVersion = "0.9.0";
+    public const string PluginVersion = "0.9.1";
 
     internal static ManualLogSource Log { get; private set; } = null!;
     internal static PluginConfig Settings { get; private set; } = null!;
@@ -75,6 +75,8 @@ public sealed class Plugin : BaseUnityPlugin
                 Log,
                 Settings);
             _independentFollowerInteractionController.Start();
+
+            FollowerInteractionSelectableBridge.Install(_harmony, Log);
 
             _followerInteractionConcurrencyController = new FollowerInteractionConcurrencyController(
                 _harmony,
