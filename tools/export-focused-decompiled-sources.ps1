@@ -9,6 +9,25 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+function Get-RelativePathPortable {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$BasePath,
+
+        [Parameter(Mandatory = $true)]
+        [string]$ChildPath
+    )
+
+    $resolvedBasePath = [System.IO.Path]::GetFullPath($BasePath).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    $resolvedChildPath = [System.IO.Path]::GetFullPath($ChildPath)
+    $baseUri = [Uri]$resolvedBasePath
+    $childUri = [Uri]$resolvedChildPath
+
+    return [Uri]::UnescapeDataString(
+        $baseUri.MakeRelativeUri($childUri).ToString()
+            .Replace('/', [System.IO.Path]::DirectorySeparatorChar))
+}
+
 $repositoryRoot = [System.IO.Path]::GetFullPath($RepositoryPath)
 $decompiledRoot = Join-Path $repositoryRoot 'analysis-local\decompiled'
 
@@ -71,7 +90,7 @@ foreach ($targetFileName in $targetFileNames) {
     }
 
     foreach ($match in $matches) {
-        $relativeSourcePath = [System.IO.Path]::GetRelativePath($decompiledRoot, $match.FullName)
+        $relativeSourcePath = Get-RelativePathPortable -BasePath $decompiledRoot -ChildPath $match.FullName
         $safeRelativePath = $relativeSourcePath.Replace(':', '_')
         $destinationPath = Join-Path $OutputDirectory $safeRelativePath
         $destinationDirectory = Split-Path -Parent $destinationPath
@@ -84,7 +103,7 @@ foreach ($targetFileName in $targetFileNames) {
             RequestedFile = $targetFileName
             Status = 'found'
             SourceRelativePath = $relativeSourcePath
-            ExportRelativePath = [System.IO.Path]::GetRelativePath($OutputDirectory, $destinationPath)
+            ExportRelativePath = Get-RelativePathPortable -BasePath $OutputDirectory -ChildPath $destinationPath
             Sha256 = $hash
             SizeBytes = $match.Length
         })
@@ -111,7 +130,7 @@ if ($foundCount -eq 0) {
     throw 'None of the focused source files were found in the local decompilation output.'
 }
 
-Compress-Archive -LiteralPath (Join-Path $OutputDirectory '*') -DestinationPath $archivePath -CompressionLevel Optimal
+Compress-Archive -Path (Join-Path $OutputDirectory '*') -DestinationPath $archivePath -CompressionLevel Optimal
 
 Write-Host "Focused decompiled source export created: $archivePath"
 Write-Host "Files found: $foundCount"
