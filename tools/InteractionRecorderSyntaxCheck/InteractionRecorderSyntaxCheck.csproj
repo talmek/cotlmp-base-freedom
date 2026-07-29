@@ -20,5 +20,6 @@
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionRuntimeController.cs" Link="FollowerInteractionRuntimeController.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionWheelLayoutController.cs" Link="FollowerInteractionWheelLayoutController.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionConcurrencyController.cs" Link="FollowerInteractionConcurrencyController.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionSelectableBridge.cs" Link="FollowerInteractionSelectableBridge.cs" />
   </ItemGroup>
 </Project>
