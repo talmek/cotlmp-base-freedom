@@ -13,6 +13,10 @@ namespace COTLMP.BaseFreedom.Followers;
 internal sealed partial class FollowerInteractionDirectNavigationController : IDisposable
 {
     private const string PlayerFarmingTypeName = "PlayerFarming";
+    private const int VerticalActionId = 34;
+    private const int HorizontalActionId = 35;
+    private const int AcceptActionId = 38;
+    private const int CancelActionId = 39;
     private const float AxisThreshold = 0.2f;
     private const float InitialRepeatDelay = 0.2f;
     private const float RepeatDelay = 0.1f;
@@ -45,11 +49,10 @@ internal sealed partial class FollowerInteractionDirectNavigationController : ID
     private FieldInfo? _navigatorCurrentSelectableField;
     private MethodInfo? _navigatorNavigateToNewMethod;
 
-    private object? _inputUi;
-    private MethodInfo? _acceptDownMethod;
-    private MethodInfo? _cancelDownMethod;
-    private MethodInfo? _horizontalAxisMethod;
-    private MethodInfo? _verticalAxisMethod;
+    private Type? _rewiredPlayerType;
+    private MethodInfo? _rewiredGetPlayerMethod;
+    private MethodInfo? _rewiredGetAxisMethod;
+    private MethodInfo? _rewiredGetButtonDownMethod;
 
     private Type? _mmButtonType;
     private bool _started;
@@ -148,7 +151,10 @@ internal sealed partial class FollowerInteractionDirectNavigationController : ID
         _sessionBuffer.Clear();
         _staleWheelIds.Clear();
         _patchedMethods.Clear();
-        _inputUi = null;
+        _rewiredPlayerType = null;
+        _rewiredGetPlayerMethod = null;
+        _rewiredGetAxisMethod = null;
+        _rewiredGetButtonDownMethod = null;
         _multiplexing = false;
         _started = false;
         _currentNavigationSessionField?.SetValue(null, null);
@@ -230,6 +236,19 @@ internal sealed partial class FollowerInteractionDirectNavigationController : ID
                 SessionSnapshot session = _sessionBuffer[index];
                 OwnerNavigationState state = GetOrCreateState(session);
                 RefreshButtons(state, session);
+                RefreshInputCandidates(state);
+            }
+
+            if (!ResolveDistinctInputChannels())
+            {
+                _navigatorCurrentSelectableField?.SetValue(navigator, null);
+                RemoveStaleStates();
+                return;
+            }
+
+            for (int index = 0; index < _sessionBuffer.Count; index++)
+            {
+                OwnerNavigationState state = _states[_sessionBuffer[index].WheelId];
                 ProcessOwnerInput(state, navigator, deltaTime);
             }
 
@@ -328,57 +347,72 @@ internal sealed partial class FollowerInteractionDirectNavigationController : ID
 
     private bool EnsureInputBinding()
     {
-        if (_inputUi != null &&
-            _acceptDownMethod != null &&
-            _cancelDownMethod != null &&
-            _horizontalAxisMethod != null &&
-            _verticalAxisMethod != null)
+        if (_rewiredPlayerType != null &&
+            _rewiredGetAxisMethod != null &&
+            _rewiredGetButtonDownMethod != null)
         {
             return true;
         }
 
         try
         {
-            Type? inputManagerType = AccessTools.TypeByName("InputManager");
-            PropertyInfo? uiProperty = inputManagerType?.GetProperty("UI", StaticFlags);
-            object? inputUi = uiProperty?.GetValue(null);
-            if (inputUi == null)
+            Type? rewiredPlayerType = AccessTools.TypeByName("Rewired.Player");
+            Type? rewiredInputManagerType = AccessTools.TypeByName("RewiredInputManager");
+            MethodInfo? getPlayer = rewiredInputManagerType?
+                .GetMethods(StaticFlags)
+                .FirstOrDefault(method =>
+                {
+                    ParameterInfo[] parameters = method.GetParameters();
+                    return string.Equals(method.Name, "GetPlayer", StringComparison.Ordinal) &&
+                        parameters.Length == 1 &&
+                        parameters[0].ParameterType == typeof(int);
+                });
+            MethodInfo? getAxis = FindRewiredActionMethod(rewiredPlayerType, "GetAxis", typeof(float));
+            MethodInfo? getButtonDown = FindRewiredActionMethod(
+                rewiredPlayerType,
+                "GetButtonDown",
+                typeof(bool));
+
+            if (rewiredPlayerType == null || getAxis == null || getButtonDown == null)
             {
-                LogInputUnavailableOnce("input-manager-ui-missing");
+                LogInputUnavailableOnce("rewired-player-contract-missing");
                 return false;
             }
 
-            Type inputType = inputUi.GetType();
-            MethodInfo? accept = FindCompatibleInputMethod(inputType, "GetAcceptButtonDown");
-            MethodInfo? cancel = FindCompatibleInputMethod(inputType, "GetCancelButtonDown");
-            MethodInfo? horizontal = FindCompatibleInputMethod(inputType, "GetHorizontalAxis");
-            MethodInfo? vertical = FindCompatibleInputMethod(inputType, "GetVerticalAxis");
-
-            if (accept == null || cancel == null || horizontal == null || vertical == null)
-            {
-                LogInputUnavailableOnce("per-player-input-method-missing");
-                return false;
-            }
-
-            _inputUi = inputUi;
-            _acceptDownMethod = accept;
-            _cancelDownMethod = cancel;
-            _horizontalAxisMethod = horizontal;
-            _verticalAxisMethod = vertical;
+            _rewiredPlayerType = rewiredPlayerType;
+            _rewiredGetPlayerMethod = getPlayer;
+            _rewiredGetAxisMethod = getAxis;
+            _rewiredGetButtonDownMethod = getButtonDown;
             _warnedInputUnavailable = false;
 
             _log.LogInfo(
-                "[BF-FOLLOWER-DIRECT-NAV] INPUT_BOUND type=" +
-                Sanitize(inputType.FullName) +
-                " methods=accept,cancel,horizontal,vertical owner=PlayerFarming");
+                "[BF-FOLLOWER-DIRECT-NAV] INPUT_BOUND type=Rewired.Player " +
+                "methods=GetAxis/GetButtonDown source=owner-rewiredPlayer-or-playerID " +
+                "actions=vertical:34,horizontal:35,accept:38,cancel:39");
             return true;
         }
         catch (Exception exception)
         {
             LogInputUnavailableOnce(
-                "input-bind-failed:" + Sanitize(Unwrap(exception).Message));
+                "rewired-bind-failed:" + Sanitize(Unwrap(exception).Message));
             return false;
         }
+    }
+
+    private static MethodInfo? FindRewiredActionMethod(
+        Type? type,
+        string methodName,
+        Type returnType)
+    {
+        return type?.GetMethods(InstanceFlags)
+            .FirstOrDefault(method =>
+            {
+                ParameterInfo[] parameters = method.GetParameters();
+                return string.Equals(method.Name, methodName, StringComparison.Ordinal) &&
+                    method.ReturnType == returnType &&
+                    parameters.Length == 1 &&
+                    parameters[0].ParameterType == typeof(int);
+            });
     }
 
     private void LogInputUnavailableOnce(string reason)
@@ -393,23 +427,5 @@ internal sealed partial class FollowerInteractionDirectNavigationController : ID
             "[BF-FOLLOWER-DIRECT-NAV] INPUT_UNAVAILABLE reason=" +
             Sanitize(reason) +
             " behavior=all-radial-input-suspended");
-    }
-
-    private static MethodInfo? FindCompatibleInputMethod(
-        Type type,
-        string methodName)
-    {
-        return type.GetMethods(InstanceFlags)
-            .FirstOrDefault(method =>
-            {
-                if (!string.Equals(method.Name, methodName, StringComparison.Ordinal))
-                {
-                    return false;
-                }
-
-                ParameterInfo[] parameters = method.GetParameters();
-                return parameters.Length == 1 &&
-                    parameters[0].ParameterType.Name == PlayerFarmingTypeName;
-            });
     }
 }
