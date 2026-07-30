@@ -31,6 +31,9 @@ $archivePath = "$OutputDirectory.zip"
 $typeNames = @(
     'Lamb.UI.FollowerInteractionWheel.UIFollowerInteractionWheelOverlayController',
     'Lamb.UI.FollowerInteractionWheel.CommandItem',
+    'Lamb.UI.UIManager',
+    'Lamb.UI.UIItemSelectorOverlayController',
+    'src.UINavigator.UINavigatorNew',
     'FollowerCommandItems',
     'FollowerCommandGroups',
     'interaction_FollowerInteraction',
