@@ -180,8 +180,14 @@ internal sealed partial class FollowerInteractionDirectNavigationController
             return;
         }
 
-        bool accept = InvokeBooleanInput(_acceptDownMethod, state.InputArguments);
-        bool cancel = InvokeBooleanInput(_cancelDownMethod, state.InputArguments);
+        bool accept = InvokeRewiredBoolean(
+            _rewiredGetButtonDownMethod,
+            state,
+            AcceptActionId);
+        bool cancel = InvokeRewiredBoolean(
+            _rewiredGetButtonDownMethod,
+            state,
+            CancelActionId);
 
         if (accept && state.ButtonDelay <= 0.0f)
         {
@@ -197,8 +203,14 @@ internal sealed partial class FollowerInteractionDirectNavigationController
             return;
         }
 
-        float horizontal = InvokeFloatInput(_horizontalAxisMethod, state.InputArguments);
-        float vertical = InvokeFloatInput(_verticalAxisMethod, state.InputArguments);
+        float horizontal = InvokeRewiredFloat(
+            _rewiredGetAxisMethod,
+            state,
+            HorizontalActionId);
+        float vertical = InvokeRewiredFloat(
+            _rewiredGetAxisMethod,
+            state,
+            VerticalActionId);
         bool neutral = Math.Abs(horizontal) < AxisThreshold &&
             Math.Abs(vertical) < AxisThreshold;
 
@@ -270,6 +282,14 @@ internal sealed partial class FollowerInteractionDirectNavigationController
         }
 
         SelectButton(state, nextIndex);
+        _log.LogInfo(
+            "[BF-FOLLOWER-DIRECT-NAV] SELECT owner=" +
+            FormatUnityObject(state.Owner) +
+            " wheelId=" + state.WheelId.ToString(CultureInfo.InvariantCulture) +
+            " rewired=" + FormatRewiredPlayer(state.RewiredPlayer) +
+            " index=" + nextIndex.ToString(CultureInfo.InvariantCulture) +
+            " horizontal=" + horizontal.ToString("0.###", CultureInfo.InvariantCulture) +
+            " vertical=" + vertical.ToString("0.###", CultureInfo.InvariantCulture));
     }
 
     private void Confirm(
