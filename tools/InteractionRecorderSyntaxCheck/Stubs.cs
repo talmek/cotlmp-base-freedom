@@ -43,6 +43,11 @@ namespace HarmonyLib
         {
             return null;
         }
+
+        public static MethodInfo? EnumeratorMoveNext(MethodBase method)
+        {
+            return null;
+        }
     }
 }
 
