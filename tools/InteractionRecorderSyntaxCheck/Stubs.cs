@@ -35,6 +35,8 @@ namespace HarmonyLib
         public HarmonyMethod(Type type, string name)
         {
         }
+
+        public int priority { get; set; }
     }
 
     public static class AccessTools
