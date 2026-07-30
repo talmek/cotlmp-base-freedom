@@ -5,7 +5,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>COTLMP.BaseFreedom</AssemblyName>
     <RootNamespace>COTLMP.BaseFreedom</RootNamespace>
-    <Version>0.10.0</Version>
+    <Version>0.10.1</Version>
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
     <GameReferencesDir>$(MSBuildThisFileDirectory)..\..\references-local\Managed</GameReferencesDir>
@@ -17,40 +17,19 @@
   </PropertyGroup>
 
   <ItemGroup Condition="Exists('$(BepInEx5Assembly)')">
-    <Reference Include="BepInEx">
-      <HintPath>$(BepInEx5Assembly)</HintPath>
-      <Private>false</Private>
-    </Reference>
+    <Reference Include="BepInEx"><HintPath>$(BepInEx5Assembly)</HintPath><Private>false</Private></Reference>
   </ItemGroup>
 
   <ItemGroup Condition="!Exists('$(BepInEx5Assembly)') and Exists('$(BepInEx6CoreAssembly)') and Exists('$(BepInEx6UnityAssembly)')">
-    <Reference Include="BepInEx.Core">
-      <HintPath>$(BepInEx6CoreAssembly)</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="BepInEx.Unity.Mono">
-      <HintPath>$(BepInEx6UnityAssembly)</HintPath>
-      <Private>false</Private>
-    </Reference>
+    <Reference Include="BepInEx.Core"><HintPath>$(BepInEx6CoreAssembly)</HintPath><Private>false</Private></Reference>
+    <Reference Include="BepInEx.Unity.Mono"><HintPath>$(BepInEx6UnityAssembly)</HintPath><Private>false</Private></Reference>
   </ItemGroup>
 
   <ItemGroup>
-    <Reference Include="0Harmony">
-      <HintPath>$(BepInExReferencesDir)\0Harmony.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="UnityEngine">
-      <HintPath>$(GameReferencesDir)\UnityEngine.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="UnityEngine.CoreModule">
-      <HintPath>$(GameReferencesDir)\UnityEngine.CoreModule.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="UnityEngine.UIModule">
-      <HintPath>$(GameReferencesDir)\UnityEngine.UIModule.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
+    <Reference Include="0Harmony"><HintPath>$(BepInExReferencesDir)\0Harmony.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine"><HintPath>$(GameReferencesDir)\UnityEngine.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.CoreModule"><HintPath>$(GameReferencesDir)\UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.UIModule"><HintPath>$(GameReferencesDir)\UnityEngine.UIModule.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
 
   <Target Name="ValidateLocalReferences" BeforeTargets="ResolveReferences">
