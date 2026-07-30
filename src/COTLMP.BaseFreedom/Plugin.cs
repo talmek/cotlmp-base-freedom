@@ -14,7 +14,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "com.kauay.cotlmp.basefreedom";
     public const string PluginName = "COTLMP Base Freedom";
-    public const string PluginVersion = "0.11.1";
+    public const string PluginVersion = "0.12.0";
 
     internal static ManualLogSource Log { get; private set; } = null!;
     internal static PluginConfig Settings { get; private set; } = null!;
@@ -30,6 +30,7 @@ public sealed class Plugin : BaseUnityPlugin
     private IndependentFollowerInteractionController? _independentFollowerInteractionController;
     private FollowerInteractionRadialIsolationController? _followerInteractionRadialIsolationController;
     private FollowerConversationSerializationController? _followerConversationSerializationController;
+    private FollowerGlobalModalOwnershipController? _followerGlobalModalOwnershipController;
     private FollowerInteractionWheelLayoutController? _followerInteractionWheelLayoutController;
     private BaseCameraZoomController? _baseCameraZoomController;
 
@@ -65,6 +66,8 @@ public sealed class Plugin : BaseUnityPlugin
             _followerInteractionRadialIsolationController.Start();
             _followerConversationSerializationController = new FollowerConversationSerializationController(_harmony, Log, Settings);
             _followerConversationSerializationController.Start();
+            _followerGlobalModalOwnershipController = new FollowerGlobalModalOwnershipController(_harmony, Log, Settings);
+            _followerGlobalModalOwnershipController.Start();
             _followerInteractionWheelLayoutController = new FollowerInteractionWheelLayoutController(Log, Settings);
             _followerInteractionWheelLayoutController.Start();
         }
@@ -94,6 +97,7 @@ public sealed class Plugin : BaseUnityPlugin
         _followerInteractionRuntimeController?.Tick();
         _independentFollowerInteractionController?.Tick();
         _followerInteractionRadialIsolationController?.Tick();
+        _followerGlobalModalOwnershipController?.Tick();
     }
 
     private void LateUpdate()
@@ -111,6 +115,8 @@ public sealed class Plugin : BaseUnityPlugin
             _baseCameraZoomController = null;
             _followerInteractionWheelLayoutController?.Dispose();
             _followerInteractionWheelLayoutController = null;
+            _followerGlobalModalOwnershipController?.Dispose();
+            _followerGlobalModalOwnershipController = null;
             _followerConversationSerializationController?.Dispose();
             _followerConversationSerializationController = null;
             _followerInteractionRadialIsolationController?.Dispose();
