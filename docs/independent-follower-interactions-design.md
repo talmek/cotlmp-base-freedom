@@ -10,10 +10,11 @@ The original follower interaction path is global:
 - `SimulationManager.Pause()` freezes the shared simulation;
 - other followers are hidden;
 - the HUD is hidden globally;
-- the interaction wheel and dialogue window are managed as shared UI;
 - the entire local session becomes subordinate to the initiating dialogue.
 
-This is disruptive in local multiplayer because a routine action by one player interrupts the other player and changes the shared camera.
+The follower command wheel has a second global dependency. Although every wheel instance owns its own items, target vector, labels, eye, material and coroutine selection state, `UIRadialMenuBase.Update` and `DoWheelLoop.MoveNext` read input from the singleton `UINavigatorNew.AllowInputOnlyFromPlayer`.
+
+This is disruptive in local multiplayer because a routine action by one player interrupts the other player and two visible wheel instances still follow one global input owner.
 
 ## Product direction
 
@@ -23,25 +24,25 @@ Follower interactions should behave like the independent planting selector:
 - only the initiator and selected follower are reserved;
 - the shared base camera continues tracking all active players;
 - the other player keeps movement, harvesting and unrelated safe interactions;
-- the command wheel is rendered as a compact local overlay above the initiating player;
-- short text responses and thought-reading use the original speech bubble instead of the global cinematic window;
+- up to two command wheels may be open simultaneously;
+- each wheel is rendered as a compact local overlay above its initiator;
+- each wheel keeps the original radial behavior and callbacks but reads only its owner's input;
+- short text responses use the original local presentation where safe;
 - closing one interaction does not overwrite unrelated player state.
 
-## 0.8.2 functional milestone
+## Functional scope
 
 The consolidated milestone covers routine follower command trees rather than broad follower categories:
 
-- awake, sleeping and bed-rest followers;
-- children, sick, old, dissenting, zombie and mutated followers;
-- drunk, scared, terrified and snowman states;
-- Poet, FluteLover and Spy traits when no progression sequence is active;
-- unique followers when their current command tree is routine;
+- awake, sleeping and bed-rest followers when their concrete command tree is routine;
+- children, sick, old, dissenting, zombie and mutated followers where eligible;
+- drunk, scared, terrified and snowman states where eligible;
+- Poet, FluteLover, Spy and unique followers only when no progression sequence is active;
 - worker commands, sleep, food, drink, gifts, necklaces, animals and punishments;
 - Bless, Intimidate, Dance, Romance, Pet, Cuddle, Bully, Reassure and Surveillance;
-- compact speech-bubble presentation;
 - movement and safe collection/harvest continuity for the non-owner player.
 
-Only one follower interaction is local at a time in this checkpoint. Long scripted quest conversations, level-up, `GiveLeaderItem`, Sin collection, lightning, directed tutorial objectives and unknown future commands remain on the original global path.
+Long scripted quest conversations, level-up, `GiveLeaderItem`, Sin collection, lightning, directed tutorial objectives and unknown future commands remain on the original global path.
 
 ## Eligibility model
 
@@ -69,7 +70,7 @@ Each active local follower interaction stores:
 - original wheel scale;
 - contextual task classification and cleanup timestamps.
 
-A follower may have only one active owner. The current checkpoint permits only one local follower interaction because the game exposes one global radial navigator. A second follower interaction remains blocked until per-owner radial navigation is implemented.
+A follower may have only one active owner. This milestone permits at most two simultaneous local follower sessions.
 
 ## Camera policy
 
@@ -81,7 +82,7 @@ For local follower interactions:
 - temporarily hide `MMConversation.isPlaying` only while `CameraFollowTarget.LateUpdate` executes, restoring it immediately afterward;
 - do not pause the simulation;
 - do not hide the HUD or show the letterbox;
-- keep the existing Base Freedom dynamic camera responsible for framing both players;
+- keep the existing Base Freedom dynamic camera responsible for framing all players;
 - preserve the original cinematic path for classified story interactions.
 
 ## Player-state policy
@@ -91,40 +92,84 @@ During a local interaction:
 - the original initiator/follower animation callbacks remain responsible for their states;
 - do not call global `SetMainPlayer`, `ResetMainPlayer` or `SetStateForAllPlayers` effects from the local stack;
 - do not alter the other player's state machine;
-- keep navigator input directed to the initiator;
+- preserve the origin session through delayed command callbacks;
 - permit only conservative collect/harvest/resource interactions for the non-owner during local dialogue;
 - retain the session through long command animations until the original interaction `Close` executes;
 - restore session bookkeeping on close, cancel, follower removal or plugin disposal.
 
-## UI policy
+## Radial input architecture
 
-### Command wheel
+### Stock behavior retained
 
-The original follower command wheel and callbacks are reused:
+The original `UIFollowerInteractionWheelOverlayController` and inherited `UIRadialMenuBase` remain authoritative for:
 
-- command items are validated against the contextual command tree;
-- input is directed to the initiating `PlayerFarming`;
-- the wheel uses a compact scale;
+- `_targetVector` and analog radial selection;
+- wheel-item visibility and availability;
+- selected/deselected visual transitions;
+- eye, pupil and radial material movement;
+- item title and description;
+- categories, pagination and subcommands;
+- accept handling;
+- `MakeChoice`, `OnItemChosen` and original gameplay callbacks.
+
+No parallel replacement selection model is maintained.
+
+### Per-instance owner scope
+
+`FollowerInteractionRadialIsolationController` patches the stock radial execution boundary:
+
+- before each follower-wheel `Update`, set the singleton navigator owner to that wheel's session owner;
+- restore the previous singleton owner after that instance finishes;
+- apply the same scope to each generated `MoveNext` of that wheel's `DoWheelLoop` coroutine;
+- resolve the iterator method through Harmony's enumerator helper rather than depending on compiler-generated type names.
+
+This works because the original radial menu already maintains all selection and visual state per instance; only the owner lookup was global.
+
+### Global navigator policy
+
+While two follower wheels are active:
+
+- suppress `UINavigatorNew.Update`;
+- clear its global selectable;
+- do not invoke its shared `OnCancelDown`, because every active `UIMenuBase` subscribes to that delegate;
+- poll `InputManager.UI.GetCancelButtonDown(owner)` once per owner and dispatch cancel only to the corresponding wheel.
+
+When one wheel remains, restore the original single-wheel navigator behavior with that wheel's owner.
+
+### Base owner maintenance guard
+
+`IndependentFollowerInteractionController.Tick` normally maintains the singleton owner for every active local session. During overlap this would alternate the owner each frame.
+
+`FollowerInteractionBaseOwnerGuardPatch` therefore allows owner maintenance only when appropriate:
+
+- one local session: preserve original behavior;
+- two active wheels: suppress global owner writes because each wheel scopes its own execution;
+- one active wheel plus another command session cleaning up: only the session with the visible wheel may maintain ownership;
+- no wheel plus overlapping sessions: only the active local conversation may maintain ownership.
+
+## UI layout policy
+
+The wheel remains the original game object:
+
+- compact scale;
 - placement follows the initiator's `CameraBone` in screen space;
-- the position is recalculated in `LateUpdate`, after the shared camera;
-- screen coordinates are converted into the wheel parent's local canvas coordinates;
-- the wheel is clamped inside the canvas bounds;
-- placement falls back to the original position if UI or camera contracts are unavailable.
+- position recalculated after the shared camera;
+- screen coordinates converted into the wheel canvas coordinate space;
+- clamped inside canvas bounds;
+- adaptive horizontal separation when two wheels would overlap;
+- original placement retained if camera or canvas contracts are unavailable.
 
-The previous direct assignment of screen pixels to `Transform.position` was invalid for scaled screen-space canvases and caused the wheel to remain centered. `FollowerInteractionWheelLayoutController` owns the corrected layout path.
+## Dialogues and global modals
 
-### Mini dialogue
+The game exposes one global conversation/summary stack. These paths are serialized rather than duplicated.
 
-The original `MMConversation.SpeechBubble` is reused:
+When a command opens Read Thoughts, View Traits or another global conversation/summary:
 
-- `ShowLetterBox=false`;
-- `ControlCamera=false`;
-- no global camera events;
-- no forced global player-inactive transition;
-- compact speech-bubble scale;
-- initiating player remains the UI input owner.
-
-This avoids introducing a parallel dialogue renderer while retaining localization, text paging and callbacks.
+- retain the originating session;
+- close the other follower wheel first;
+- release the other player;
+- continue through the original callback and UI path;
+- preserve localization, objectives and save effects.
 
 ## Original methods retained
 
@@ -136,23 +181,38 @@ Gameplay and save mutations remain in the original callbacks, including:
 - follower animations;
 - inventory and objective effects associated with original commands.
 
+## Removed experimental layers
+
+The consolidated architecture removes the overlapping prototypes that attempted to solve ownership outside the stock radial instance:
+
+- global navigator time slicing;
+- direct replacement radial navigation;
+- selectable-owner rewriting as the primary input model;
+- separate selectable bridge;
+- separate modal serialization controller.
+
 ## Fallback and safety
 
 - feature disabled by default;
-- exact reflected contracts are required before controllers start;
+- exact reflected contracts are required before concurrent radial mode starts;
 - story/tutorial/quest/level-up interactions preserve original behavior when concrete progression signals are present;
 - unknown command roots use fail-closed fallback;
+- maximum of two follower wheels in this milestone;
 - no save mutation is implemented by Base Freedom;
 - no Unity operation runs on a background thread;
-- missing layout/input contracts retain original UI behavior;
-- diagnostics remain disabled during normal use.
+- diagnostics remain disabled during normal use;
+- PR remains draft until the complete 0.11.0 runtime checkpoint passes.
 
 ## Validation
 
-The current checkpoint is documented in:
+The gameplay checklist is documented in:
 
 ```text
 docs/independent-follower-interactions-validation.md
 ```
 
-The next gameplay session must validate owner-following wheel layout for both players, camera continuity, command lifecycle, thought dialogue, cleanup and explicit progression fallback before the PR can leave draft state.
+The 0.10.1 failure analysis and 0.11.0 replacement boundary are documented in:
+
+```text
+docs/follower-interaction-validation-result-0.10.1.md
+```
