@@ -328,6 +328,7 @@ internal sealed partial class FollowerInteractionDirectNavigationController
             OwnerId = session.OwnerId;
             WheelId = session.WheelId;
             InputArguments = new[] { session.Owner };
+            RewiredActionArguments = new object[] { 0 };
         }
 
         internal object Session { get; set; }
@@ -336,6 +337,14 @@ internal sealed partial class FollowerInteractionDirectNavigationController
         internal int OwnerId { get; set; }
         internal int WheelId { get; }
         internal object[] InputArguments { get; }
+        internal object[] RewiredActionArguments { get; }
+        internal object? AssignedRewiredPlayer { get; set; }
+        internal object? IndexedRewiredPlayer { get; set; }
+        internal object? RewiredPlayer { get; set; }
+        internal int OwnerPlayerId { get; set; } = -1;
+        internal string InputSource { get; set; } = string.Empty;
+        internal bool InputChannelLogged { get; set; }
+        internal bool InputFailureLogged { get; set; }
         internal List<object> Buttons { get; } = new(8);
         internal List<object> DiscoveredButtons { get; } = new(8);
         internal Dictionary<int, bool> MouseSelectionOriginals { get; } = new();
