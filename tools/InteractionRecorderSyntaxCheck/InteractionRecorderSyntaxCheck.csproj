@@ -19,14 +19,6 @@
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionEligibilityController.cs" Link="FollowerInteractionEligibilityController.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionRuntimeController.cs" Link="FollowerInteractionRuntimeController.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionWheelLayoutController.cs" Link="FollowerInteractionWheelLayoutController.cs" />
-    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionConcurrencyController.cs" Link="FollowerInteractionConcurrencyController.cs" />
-    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionSelectableBridge.cs" Link="FollowerInteractionSelectableBridge.cs" />
-    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionOwnerIsolationController.cs" Link="FollowerInteractionOwnerIsolationController.cs" />
-    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionModalSerializationPatch.cs" Link="FollowerInteractionModalSerializationPatch.cs" />
-    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionDirectNavigationController.Core.cs" Link="FollowerInteractionDirectNavigationController.Core.cs" />
-    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionDirectNavigationController.Runtime.cs" Link="FollowerInteractionDirectNavigationController.Runtime.cs" />
-    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionDirectNavigationController.Buttons.cs" Link="FollowerInteractionDirectNavigationController.Buttons.cs" />
-    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionDirectNavigationController.Reflection.cs" Link="FollowerInteractionDirectNavigationController.Reflection.cs" />
-    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionDirectNavigationController.Rewired.cs" Link="FollowerInteractionDirectNavigationController.Rewired.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionRadialIsolationController.cs" Link="FollowerInteractionRadialIsolationController.cs" />
   </ItemGroup>
 </Project>
