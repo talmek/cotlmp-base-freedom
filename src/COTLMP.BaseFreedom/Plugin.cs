@@ -59,6 +59,7 @@ public sealed class Plugin : BaseUnityPlugin
             _followerInteractionRuntimeController.Start();
             _independentFollowerInteractionController = new IndependentFollowerInteractionController(_harmony, Log, Settings);
             _independentFollowerInteractionController.Start();
+            FollowerInteractionBaseOwnerGuardPatch.Install(_harmony, Log, Settings);
             _followerInteractionRadialIsolationController = new FollowerInteractionRadialIsolationController(_harmony, Log, Settings);
             _followerInteractionRadialIsolationController.Start();
             _followerInteractionWheelLayoutController = new FollowerInteractionWheelLayoutController(Log, Settings);
