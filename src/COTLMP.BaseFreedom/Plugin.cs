@@ -14,7 +14,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "com.kauay.cotlmp.basefreedom";
     public const string PluginName = "COTLMP Base Freedom";
-    public const string PluginVersion = "0.12.0";
+    public const string PluginVersion = "0.12.1";
 
     internal static ManualLogSource Log { get; private set; } = null!;
     internal static PluginConfig Settings { get; private set; } = null!;
@@ -32,6 +32,7 @@ public sealed class Plugin : BaseUnityPlugin
     private FollowerConversationSerializationController? _followerConversationSerializationController;
     private FollowerGlobalModalOwnershipController? _followerGlobalModalOwnershipController;
     private FollowerInteractionWheelLayoutController? _followerInteractionWheelLayoutController;
+    private FollowerWheelCloseLayoutRetentionController? _followerWheelCloseLayoutRetentionController;
     private BaseCameraZoomController? _baseCameraZoomController;
 
     private void Awake()
@@ -70,6 +71,8 @@ public sealed class Plugin : BaseUnityPlugin
             _followerGlobalModalOwnershipController.Start();
             _followerInteractionWheelLayoutController = new FollowerInteractionWheelLayoutController(Log, Settings);
             _followerInteractionWheelLayoutController.Start();
+            _followerWheelCloseLayoutRetentionController = new FollowerWheelCloseLayoutRetentionController(_harmony, Log, Settings);
+            _followerWheelCloseLayoutRetentionController.Start();
         }
 
         if (Settings.DiagnosticsEnabled.Value)
@@ -105,6 +108,7 @@ public sealed class Plugin : BaseUnityPlugin
         _baseCameraZoomController?.Tick();
         _independentPlantingLayoutController?.Tick();
         _followerInteractionWheelLayoutController?.Tick();
+        _followerWheelCloseLayoutRetentionController?.Tick();
     }
 
     private void OnDestroy()
@@ -113,6 +117,8 @@ public sealed class Plugin : BaseUnityPlugin
         {
             _baseCameraZoomController?.Dispose();
             _baseCameraZoomController = null;
+            _followerWheelCloseLayoutRetentionController?.Dispose();
+            _followerWheelCloseLayoutRetentionController = null;
             _followerInteractionWheelLayoutController?.Dispose();
             _followerInteractionWheelLayoutController = null;
             _followerGlobalModalOwnershipController?.Dispose();
