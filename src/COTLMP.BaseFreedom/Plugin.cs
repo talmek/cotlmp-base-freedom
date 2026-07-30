@@ -14,7 +14,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "com.kauay.cotlmp.basefreedom";
     public const string PluginName = "COTLMP Base Freedom";
-    public const string PluginVersion = "0.13.0";
+    public const string PluginVersion = "0.13.1";
 
     internal static ManualLogSource Log { get; private set; } = null!;
     internal static PluginConfig Settings { get; private set; } = null!;
@@ -107,7 +107,8 @@ public sealed class Plugin : BaseUnityPlugin
     {
         _baseCameraZoomController?.Tick();
         _independentPlantingLayoutController?.Tick();
-        _followerInteractionWheelLayoutController?.Tick();
+        // FollowerInteractionWheelLayoutController already applies in Canvas.willRenderCanvases.
+        // Avoiding a second pass here removes duplicate reflection and UI writes every frame.
         _followerWheelCloseLayoutRetentionController?.Tick();
     }
 
