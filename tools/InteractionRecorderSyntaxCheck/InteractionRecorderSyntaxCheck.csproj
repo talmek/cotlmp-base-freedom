@@ -27,5 +27,6 @@
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionDirectNavigationController.Runtime.cs" Link="FollowerInteractionDirectNavigationController.Runtime.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionDirectNavigationController.Buttons.cs" Link="FollowerInteractionDirectNavigationController.Buttons.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionDirectNavigationController.Reflection.cs" Link="FollowerInteractionDirectNavigationController.Reflection.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionDirectNavigationController.Rewired.cs" Link="FollowerInteractionDirectNavigationController.Rewired.cs" />
   </ItemGroup>
 </Project>
