@@ -21,6 +21,7 @@
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionWheelLayoutController.cs" Link="FollowerInteractionWheelLayoutController.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionRadialIsolationController.cs" Link="FollowerInteractionRadialIsolationController.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerConversationSerializationController.cs" Link="FollowerConversationSerializationController.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerGlobalModalOwnershipController.cs" Link="FollowerGlobalModalOwnershipController.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionBaseOwnerGuardPatch.cs" Link="FollowerInteractionBaseOwnerGuardPatch.cs" />
   </ItemGroup>
 </Project>
