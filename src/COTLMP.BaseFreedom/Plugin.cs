@@ -14,7 +14,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "com.kauay.cotlmp.basefreedom";
     public const string PluginName = "COTLMP Base Freedom";
-    public const string PluginVersion = "0.10.0";
+    public const string PluginVersion = "0.10.1";
 
     internal static ManualLogSource Log { get; private set; } = null!;
     internal static PluginConfig Settings { get; private set; } = null!;
@@ -38,27 +38,18 @@ public sealed class Plugin : BaseUnityPlugin
     {
         Log = Logger;
         Settings = PluginConfig.Bind(Config);
-
         Log.LogInfo($"Carregando {PluginName} v{PluginVersion}.");
-
         RuntimeEnvironmentValidator.Validate(Log);
-
         _harmony = new Harmony(PluginGuid);
         _harmony.PatchAll(typeof(Plugin).Assembly);
-
         _baseCameraZoomController = new BaseCameraZoomController(Log, Settings);
 
         if (Settings.IndependentPlantingEnabled.Value)
         {
             _independentPlantingController = new IndependentPlantingController(_harmony, Log, Settings);
             _independentPlantingController.Start();
-
-            _independentPlantingNavigationController = new IndependentPlantingNavigationControllerV2(
-                _harmony,
-                Log,
-                Settings);
+            _independentPlantingNavigationController = new IndependentPlantingNavigationControllerV2(_harmony, Log, Settings);
             _independentPlantingNavigationController.Start();
-
             _independentPlantingLayoutController = new IndependentPlantingLayoutController(Log, Settings);
             _independentPlantingLayoutController.Start();
         }
@@ -66,47 +57,19 @@ public sealed class Plugin : BaseUnityPlugin
         if (Settings.IndependentFollowerInteractionsEnabled.Value)
         {
             FollowerRoutineScopeConfigurator.Configure(_harmony, Log);
-
-            _followerInteractionRuntimeController = new FollowerInteractionRuntimeController(
-                _harmony,
-                Log);
+            _followerInteractionRuntimeController = new FollowerInteractionRuntimeController(_harmony, Log);
             _followerInteractionRuntimeController.Start();
-
-            _independentFollowerInteractionController = new IndependentFollowerInteractionController(
-                _harmony,
-                Log,
-                Settings);
+            _independentFollowerInteractionController = new IndependentFollowerInteractionController(_harmony, Log, Settings);
             _independentFollowerInteractionController.Start();
-
             FollowerInteractionSelectableBridge.Install(_harmony, Log);
-
-            _followerInteractionConcurrencyController = new FollowerInteractionConcurrencyController(
-                _harmony,
-                Log,
-                Settings);
+            _followerInteractionConcurrencyController = new FollowerInteractionConcurrencyController(_harmony, Log, Settings);
             _followerInteractionConcurrencyController.Start();
-
-            _followerInteractionDirectNavigationController =
-                new FollowerInteractionDirectNavigationController(
-                    _harmony,
-                    Log,
-                    Settings);
+            _followerInteractionDirectNavigationController = new FollowerInteractionDirectNavigationController(_harmony, Log, Settings);
             _followerInteractionDirectNavigationController.Start();
-
-            _followerInteractionOwnerIsolationController =
-                new FollowerInteractionOwnerIsolationController(
-                    _harmony,
-                    Log,
-                    Settings);
+            _followerInteractionOwnerIsolationController = new FollowerInteractionOwnerIsolationController(_harmony, Log, Settings);
             _followerInteractionOwnerIsolationController.Start();
-
-            FollowerInteractionModalSerializationPatch.Install(
-                _harmony,
-                Log);
-
-            _followerInteractionWheelLayoutController = new FollowerInteractionWheelLayoutController(
-                Log,
-                Settings);
+            FollowerInteractionModalSerializationPatch.Install(_harmony, Log);
+            _followerInteractionWheelLayoutController = new FollowerInteractionWheelLayoutController(Log, Settings);
             _followerInteractionWheelLayoutController.Start();
         }
 
@@ -120,7 +83,6 @@ public sealed class Plugin : BaseUnityPlugin
         {
             _interactionRecorder = new InteractionRecorder(Log, Settings);
             _interactionRecorder.Start();
-
             _targetedMethodTracer = new TargetedMethodTracer(_harmony, Log);
             _targetedMethodTracer.Start();
         }
@@ -150,43 +112,30 @@ public sealed class Plugin : BaseUnityPlugin
         {
             _baseCameraZoomController?.Dispose();
             _baseCameraZoomController = null;
-
             _followerInteractionWheelLayoutController?.Dispose();
             _followerInteractionWheelLayoutController = null;
-
             _followerInteractionOwnerIsolationController?.Dispose();
             _followerInteractionOwnerIsolationController = null;
-
             _followerInteractionDirectNavigationController?.Dispose();
             _followerInteractionDirectNavigationController = null;
-
             _followerInteractionConcurrencyController?.Dispose();
             _followerInteractionConcurrencyController = null;
-
             _independentFollowerInteractionController?.Dispose();
             _independentFollowerInteractionController = null;
-
             _followerInteractionRuntimeController?.Dispose();
             _followerInteractionRuntimeController = null;
-
             _independentPlantingLayoutController?.Dispose();
             _independentPlantingLayoutController = null;
-
             _independentPlantingNavigationController?.Dispose();
             _independentPlantingNavigationController = null;
-
             _independentPlantingController?.Dispose();
             _independentPlantingController = null;
-
             _targetedMethodTracer?.Dispose();
             _targetedMethodTracer = null;
-
             _interactionRecorder?.Dispose();
             _interactionRecorder = null;
-
             _runtimeDiagnostics?.Dispose();
             _runtimeDiagnostics = null;
-
             _harmony?.UnpatchSelf();
             Log.LogInfo($"{PluginName} descarregado.");
         }
