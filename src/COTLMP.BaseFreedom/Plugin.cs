@@ -14,7 +14,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "com.kauay.cotlmp.basefreedom";
     public const string PluginName = "COTLMP Base Freedom";
-    public const string PluginVersion = "0.10.1";
+    public const string PluginVersion = "0.11.0";
 
     internal static ManualLogSource Log { get; private set; } = null!;
     internal static PluginConfig Settings { get; private set; } = null!;
@@ -28,9 +28,7 @@ public sealed class Plugin : BaseUnityPlugin
     private IndependentPlantingLayoutController? _independentPlantingLayoutController;
     private FollowerInteractionRuntimeController? _followerInteractionRuntimeController;
     private IndependentFollowerInteractionController? _independentFollowerInteractionController;
-    private FollowerInteractionConcurrencyController? _followerInteractionConcurrencyController;
-    private FollowerInteractionDirectNavigationController? _followerInteractionDirectNavigationController;
-    private FollowerInteractionOwnerIsolationController? _followerInteractionOwnerIsolationController;
+    private FollowerInteractionRadialIsolationController? _followerInteractionRadialIsolationController;
     private FollowerInteractionWheelLayoutController? _followerInteractionWheelLayoutController;
     private BaseCameraZoomController? _baseCameraZoomController;
 
@@ -61,14 +59,8 @@ public sealed class Plugin : BaseUnityPlugin
             _followerInteractionRuntimeController.Start();
             _independentFollowerInteractionController = new IndependentFollowerInteractionController(_harmony, Log, Settings);
             _independentFollowerInteractionController.Start();
-            FollowerInteractionSelectableBridge.Install(_harmony, Log);
-            _followerInteractionConcurrencyController = new FollowerInteractionConcurrencyController(_harmony, Log, Settings);
-            _followerInteractionConcurrencyController.Start();
-            _followerInteractionDirectNavigationController = new FollowerInteractionDirectNavigationController(_harmony, Log, Settings);
-            _followerInteractionDirectNavigationController.Start();
-            _followerInteractionOwnerIsolationController = new FollowerInteractionOwnerIsolationController(_harmony, Log, Settings);
-            _followerInteractionOwnerIsolationController.Start();
-            FollowerInteractionModalSerializationPatch.Install(_harmony, Log);
+            _followerInteractionRadialIsolationController = new FollowerInteractionRadialIsolationController(_harmony, Log, Settings);
+            _followerInteractionRadialIsolationController.Start();
             _followerInteractionWheelLayoutController = new FollowerInteractionWheelLayoutController(Log, Settings);
             _followerInteractionWheelLayoutController.Start();
         }
@@ -97,6 +89,7 @@ public sealed class Plugin : BaseUnityPlugin
         _independentPlantingController?.Tick();
         _followerInteractionRuntimeController?.Tick();
         _independentFollowerInteractionController?.Tick();
+        _followerInteractionRadialIsolationController?.Tick();
     }
 
     private void LateUpdate()
@@ -114,12 +107,8 @@ public sealed class Plugin : BaseUnityPlugin
             _baseCameraZoomController = null;
             _followerInteractionWheelLayoutController?.Dispose();
             _followerInteractionWheelLayoutController = null;
-            _followerInteractionOwnerIsolationController?.Dispose();
-            _followerInteractionOwnerIsolationController = null;
-            _followerInteractionDirectNavigationController?.Dispose();
-            _followerInteractionDirectNavigationController = null;
-            _followerInteractionConcurrencyController?.Dispose();
-            _followerInteractionConcurrencyController = null;
+            _followerInteractionRadialIsolationController?.Dispose();
+            _followerInteractionRadialIsolationController = null;
             _independentFollowerInteractionController?.Dispose();
             _independentFollowerInteractionController = null;
             _followerInteractionRuntimeController?.Dispose();
