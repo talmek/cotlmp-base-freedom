@@ -1,8 +1,6 @@
 using System;
 using System.Collections;
-using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 using System.Reflection;
 using BepInEx.Logging;
 using HarmonyLib;
@@ -11,8 +9,8 @@ using UnityEngine;
 namespace COTLMP.BaseFreedom.Followers;
 
 /// <summary>
-/// Prevents the original local-interaction bookkeeping loop from alternating the singleton
-/// navigator owner once two follower wheels are active. Per-wheel owner scoping is handled by
+/// Prevents the base local-interaction bookkeeping loop from alternating the singleton navigator
+/// owner while multiple follower sessions overlap. Per-wheel owner scoping is handled by
 /// FollowerInteractionRadialIsolationController around each stock radial Update / MoveNext call.
 /// </summary>
 internal static class FollowerInteractionBaseOwnerGuardPatch
@@ -23,7 +21,7 @@ internal static class FollowerInteractionBaseOwnerGuardPatch
     private static ManualLogSource? _log;
     private static PluginConfig? _config;
     private static FieldInfo? _sessionsField;
-    private static bool _reportedSuppression;
+    private static string _reportedMode = string.Empty;
 
     internal static void Install(
         Harmony harmony,
@@ -58,7 +56,7 @@ internal static class FollowerInteractionBaseOwnerGuardPatch
 
             log.LogInfo(
                 "[BF-FOLLOWER-RADIAL] BASE_OWNER_GUARD_STARTED " +
-                "policy=single-wheel-original-owner/dual-wheel-instance-scoped-owner");
+                "policy=active-wheel-or-local-conversation-only-during-overlap");
         }
         catch (Exception exception)
         {
@@ -68,47 +66,63 @@ internal static class FollowerInteractionBaseOwnerGuardPatch
         }
     }
 
-    private static bool Prefix(object __instance)
+    private static bool Prefix(
+        object __instance,
+        object[] __args)
     {
-        if (_config?.IndependentFollowerInteractionsEnabled.Value != true)
+        if (_config?.IndependentFollowerInteractionsEnabled.Value != true ||
+            __args.Length == 0 ||
+            __args[0] == null)
         {
             return true;
         }
 
-        int activeWheels = CountActiveWheels(__instance);
-        if (activeWheels < 2)
+        SessionOverlap overlap = InspectSessions(__instance);
+        if (overlap.TotalLocalSessions <= 1)
         {
-            _reportedSuppression = false;
+            ReportMode(string.Empty, overlap);
             return true;
         }
 
-        if (!_reportedSuppression)
+        object currentSession = __args[0];
+        bool currentHasActiveWheel = HasActiveWheel(currentSession);
+        bool currentHasLocalConversation =
+            ReadMemberValue(currentSession, "LocalConversation") is true;
+
+        if (overlap.ActiveWheels >= 2)
         {
-            _reportedSuppression = true;
-            _log?.LogInfo(
-                "[BF-FOLLOWER-RADIAL] BASE_OWNER_UPDATES_SUSPENDED " +
-                "activeWheels=" +
-                activeWheels.ToString(CultureInfo.InvariantCulture));
+            ReportMode("dual-wheel-instance-scope", overlap);
+            return false;
         }
 
-        return false;
+        if (overlap.ActiveWheels == 1)
+        {
+            ReportMode("single-wheel-during-overlap", overlap);
+            return currentHasActiveWheel;
+        }
+
+        ReportMode("conversation-only-during-overlap", overlap);
+        return currentHasLocalConversation;
     }
 
-    private static int CountActiveWheels(object controller)
+    private static SessionOverlap InspectSessions(object controller)
     {
         try
         {
             object? sessionsObject = _sessionsField?.GetValue(controller);
             if (sessionsObject == null)
             {
-                return 0;
+                return default;
             }
 
             IEnumerable values = sessionsObject is IDictionary dictionary
                 ? dictionary.Values
                 : sessionsObject as IEnumerable ?? Array.Empty<object>();
 
-            int count = 0;
+            int total = 0;
+            int wheels = 0;
+            int conversations = 0;
+
             foreach (object? entry in values)
             {
                 object? session = sessionsObject is IDictionary
@@ -119,30 +133,68 @@ internal static class FollowerInteractionBaseOwnerGuardPatch
                     continue;
                 }
 
-                object? wheel = ReadMemberValue(session, "Wheel");
-                if (!IsUnityObjectAlive(wheel))
+                object? interaction = ReadMemberValue(session, "Interaction");
+                object? owner = ReadMemberValue(session, "Owner");
+                if (!IsUnityObjectAlive(interaction) || !IsUnityObjectAlive(owner))
                 {
                     continue;
                 }
 
-                if (wheel is Component component && !component.gameObject.activeInHierarchy)
+                total++;
+                if (HasActiveWheel(session))
                 {
-                    continue;
+                    wheels++;
                 }
-
-                count++;
-                if (count >= 2)
+                if (ReadMemberValue(session, "LocalConversation") is true)
                 {
-                    return count;
+                    conversations++;
                 }
             }
 
-            return count;
+            return new SessionOverlap(total, wheels, conversations);
         }
         catch
         {
-            return 0;
+            return default;
         }
+    }
+
+    private static bool HasActiveWheel(object session)
+    {
+        object? wheel = ReadMemberValue(session, "Wheel");
+        if (!IsUnityObjectAlive(wheel))
+        {
+            return false;
+        }
+
+        return wheel is not Component component ||
+            component.gameObject.activeInHierarchy;
+    }
+
+    private static void ReportMode(
+        string mode,
+        SessionOverlap overlap)
+    {
+        if (string.Equals(_reportedMode, mode, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _reportedMode = mode;
+        if (string.IsNullOrEmpty(mode))
+        {
+            return;
+        }
+
+        _log?.LogInfo(
+            "[BF-FOLLOWER-RADIAL] BASE_OWNER_UPDATES_FILTERED mode=" +
+            mode +
+            " sessions=" +
+            overlap.TotalLocalSessions.ToString(CultureInfo.InvariantCulture) +
+            " wheels=" +
+            overlap.ActiveWheels.ToString(CultureInfo.InvariantCulture) +
+            " conversations=" +
+            overlap.LocalConversations.ToString(CultureInfo.InvariantCulture));
     }
 
     private static object? ReadMemberValue(
@@ -208,5 +260,22 @@ internal static class FollowerInteractionBaseOwnerGuardPatch
         return string.IsNullOrWhiteSpace(value)
             ? "<empty>"
             : value.Replace('\r', ' ').Replace('\n', ' ').Replace('|', '/');
+    }
+
+    private readonly struct SessionOverlap
+    {
+        internal SessionOverlap(
+            int totalLocalSessions,
+            int activeWheels,
+            int localConversations)
+        {
+            TotalLocalSessions = totalLocalSessions;
+            ActiveWheels = activeWheels;
+            LocalConversations = localConversations;
+        }
+
+        internal int TotalLocalSessions { get; }
+        internal int ActiveWheels { get; }
+        internal int LocalConversations { get; }
     }
 }
