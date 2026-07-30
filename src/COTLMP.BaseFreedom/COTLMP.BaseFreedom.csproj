@@ -5,7 +5,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>COTLMP.BaseFreedom</AssemblyName>
     <RootNamespace>COTLMP.BaseFreedom</RootNamespace>
-    <Version>0.12.1</Version>
+    <Version>0.13.0</Version>
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
     <GameReferencesDir>$(MSBuildThisFileDirectory)..\..\references-local\Managed</GameReferencesDir>
