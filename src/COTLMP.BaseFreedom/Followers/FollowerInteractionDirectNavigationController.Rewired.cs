@@ -7,6 +7,7 @@ namespace COTLMP.BaseFreedom.Followers;
 internal sealed partial class FollowerInteractionDirectNavigationController
 {
     private bool _duplicateInputChannelLogged;
+    private object? _inputUi;
 
     private void RefreshInputCandidates(OwnerNavigationState state)
     {
@@ -28,34 +29,10 @@ internal sealed partial class FollowerInteractionDirectNavigationController
         OwnerNavigationState first = _states[_sessionBuffer[0].WheelId];
         OwnerNavigationState second = _states[_sessionBuffer[1].WheelId];
 
-        if (TryApplyInputPair(
-                first,
-                first.AssignedRewiredPlayer,
-                "owner-field",
-                second,
-                second.AssignedRewiredPlayer,
-                "owner-field") ||
-            TryApplyInputPair(
-                first,
-                first.AssignedRewiredPlayer,
-                "owner-field",
-                second,
-                second.IndexedRewiredPlayer,
-                "playerID") ||
-            TryApplyInputPair(
-                first,
-                first.IndexedRewiredPlayer,
-                "playerID",
-                second,
-                second.AssignedRewiredPlayer,
-                "owner-field") ||
-            TryApplyInputPair(
-                first,
-                first.IndexedRewiredPlayer,
-                "playerID",
-                second,
-                second.IndexedRewiredPlayer,
-                "playerID"))
+        if (TryApplyInputPair(first, first.AssignedRewiredPlayer, "owner-field", second, second.AssignedRewiredPlayer, "owner-field") ||
+            TryApplyInputPair(first, first.AssignedRewiredPlayer, "owner-field", second, second.IndexedRewiredPlayer, "playerID") ||
+            TryApplyInputPair(first, first.IndexedRewiredPlayer, "playerID", second, second.AssignedRewiredPlayer, "owner-field") ||
+            TryApplyInputPair(first, first.IndexedRewiredPlayer, "playerID", second, second.IndexedRewiredPlayer, "playerID"))
         {
             _duplicateInputChannelLogged = false;
             return true;
@@ -103,10 +80,7 @@ internal sealed partial class FollowerInteractionDirectNavigationController
         return true;
     }
 
-    private void ApplyInputChannel(
-        OwnerNavigationState state,
-        object rewiredPlayer,
-        string source)
+    private void ApplyInputChannel(OwnerNavigationState state, object rewiredPlayer, string source)
     {
         bool changed = !SameRewiredPlayer(state.RewiredPlayer, rewiredPlayer) ||
             !string.Equals(state.InputSource, source, StringComparison.Ordinal);
@@ -153,9 +127,7 @@ internal sealed partial class FollowerInteractionDirectNavigationController
 
     private object? NormalizeRewiredPlayer(object? value)
     {
-        return value != null && _rewiredPlayerType?.IsInstanceOfType(value) == true
-            ? value
-            : null;
+        return value != null && _rewiredPlayerType?.IsInstanceOfType(value) == true ? value : null;
     }
 
     private bool IsValidRewiredPlayer(object? value)
@@ -182,9 +154,7 @@ internal sealed partial class FollowerInteractionDirectNavigationController
 
     private static int GetRewiredPlayerId(object? rewiredPlayer)
     {
-        return ConvertToInt32(
-            ReadMemberValue(rewiredPlayer, "id"),
-            -1);
+        return ConvertToInt32(ReadMemberValue(rewiredPlayer, "id"), -1);
     }
 
     private static string FormatRewiredPlayer(object? rewiredPlayer)
@@ -198,10 +168,7 @@ internal sealed partial class FollowerInteractionDirectNavigationController
             "#" + GetRewiredPlayerId(rewiredPlayer).ToString(CultureInfo.InvariantCulture);
     }
 
-    private bool InvokeRewiredBoolean(
-        MethodInfo? method,
-        OwnerNavigationState state,
-        int actionId)
+    private bool InvokeRewiredBoolean(MethodInfo? method, OwnerNavigationState state, int actionId)
     {
         if (method == null || state.RewiredPlayer == null)
         {
@@ -220,10 +187,7 @@ internal sealed partial class FollowerInteractionDirectNavigationController
         }
     }
 
-    private float InvokeRewiredFloat(
-        MethodInfo? method,
-        OwnerNavigationState state,
-        int actionId)
+    private float InvokeRewiredFloat(MethodInfo? method, OwnerNavigationState state, int actionId)
     {
         if (method == null || state.RewiredPlayer == null)
         {
@@ -234,9 +198,7 @@ internal sealed partial class FollowerInteractionDirectNavigationController
         {
             state.RewiredActionArguments[0] = actionId;
             object? value = method.Invoke(state.RewiredPlayer, state.RewiredActionArguments);
-            return value == null
-                ? 0.0f
-                : Convert.ToSingle(value, CultureInfo.InvariantCulture);
+            return value == null ? 0.0f : Convert.ToSingle(value, CultureInfo.InvariantCulture);
         }
         catch (Exception exception)
         {
@@ -245,9 +207,7 @@ internal sealed partial class FollowerInteractionDirectNavigationController
         }
     }
 
-    private void LogOwnerInputFailureOnce(
-        OwnerNavigationState state,
-        Exception exception)
+    private void LogOwnerInputFailureOnce(OwnerNavigationState state, Exception exception)
     {
         if (state.InputFailureLogged)
         {
