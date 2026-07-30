@@ -10,16 +10,25 @@ using UnityEngine;
 namespace COTLMP.BaseFreedom.Followers;
 
 /// <summary>
-/// Keeps a locally positioned follower wheel anchored to its owner while the stock hide animation
-/// is still rendering. The original interaction controller clears the session at OnHideStarted;
-/// without this retention layer the stock animation briefly falls back to the centered layout.
+/// Finalizes local follower wheels without letting the stock centered layout become visible.
+///
+/// The stock cancel/command path can reset the wheel RectTransform before OnHideStarted.
+/// This controller therefore caches the last pose rendered by the local layout in LateUpdate,
+/// hides the wheel immediately after the stock hide lifecycle starts, and lets the original
+/// callbacks finish while the centered tween remains invisible.
+///
+/// It also deduplicates repeated cancel dispatches for the same wheel and ignores sessions that
+/// are only waiting for close-grace cleanup when deciding whether a new local interaction fits.
 /// </summary>
 internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
 {
     private const string WheelTypeName =
         "Lamb.UI.FollowerInteractionWheel.UIFollowerInteractionWheelOverlayController";
-    private const float MaximumRetentionSeconds = 2.0f;
-    private const int PriorityFirst = 900;
+    private const float DuplicateCancelWindowSeconds = 0.65f;
+    private const float MaximumFinalizationSeconds = 2.0f;
+    private const float SnapshotRetentionSeconds = 8.0f;
+    private const int MaximumConcurrentLocalSessions = 2;
+    private const int PriorityFirst = 1000;
     private const int PriorityLast = 0;
 
     private static readonly BindingFlags InstanceFlags =
@@ -33,12 +42,15 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
     private readonly Harmony _harmony;
     private readonly ManualLogSource _log;
     private readonly PluginConfig _config;
+    private readonly Dictionary<int, WheelSnapshot> _visibleSnapshots = new();
     private readonly Dictionary<int, ClosingWheel> _closingWheels = new();
+    private readonly Dictionary<int, CancelState> _cancelStates = new();
     private readonly Dictionary<Type, SessionContract> _sessionContracts = new();
-    private readonly List<int> _staleWheelIds = new();
+    private readonly List<int> _staleIds = new();
 
     private FieldInfo? _interactionControllerActiveField;
     private FieldInfo? _interactionSessionsField;
+    private MethodInfo? _differentSessionGuardMethod;
     private bool _started;
 
     internal FollowerWheelCloseLayoutRetentionController(
@@ -61,68 +73,95 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
         Type controllerType = typeof(IndependentFollowerInteractionController);
         _interactionControllerActiveField = controllerType.GetField("_active", StaticFlags);
         _interactionSessionsField = controllerType.GetField("_sessions", InstanceFlags);
+        _differentSessionGuardMethod = controllerType.GetMethod(
+            "TryGetDifferentActiveSession",
+            InstanceFlags);
 
         Type? wheelType = AccessTools.TypeByName(WheelTypeName);
         MethodInfo? hideStarted = wheelType == null
             ? null
             : FindMethodInHierarchy(wheelType, "OnHideStarted", 0);
+        MethodInfo? cancel = wheelType == null
+            ? null
+            : FindMethodInHierarchy(wheelType, "OnCancelButtonInput", 0);
 
         if (_interactionControllerActiveField == null ||
             _interactionSessionsField == null ||
-            hideStarted == null)
+            _differentSessionGuardMethod == null ||
+            hideStarted == null ||
+            cancel == null)
         {
             _log.LogWarning(
-                "[BF-FOLLOWER-LAYOUT-CLOSE] START_FAILED reason=contract-missing " +
-                "behavior=stock-close-animation");
+                "[BF-FOLLOWER-FINALIZE] START_FAILED reason=contract-missing " +
+                "behavior=stock-close-and-cancel");
             return;
         }
 
-        try
-        {
-            HarmonyMethod prefix = new(
-                typeof(FollowerWheelCloseLayoutRetentionController),
-                nameof(WheelHidePrefix))
-            {
-                priority = PriorityFirst
-            };
-
-            HarmonyMethod postfix = new(
-                typeof(FollowerWheelCloseLayoutRetentionController),
-                nameof(WheelHidePostfix))
-            {
-                priority = PriorityLast
-            };
-
-            _harmony.Patch(hideStarted, prefix, postfix);
-        }
-        catch (Exception exception)
-        {
-            _log.LogWarning(
-                "[BF-FOLLOWER-LAYOUT-CLOSE] START_FAILED reason=patch-failed error=" +
-                Sanitize(Unwrap(exception).Message));
-            return;
-        }
-
-        Canvas.willRenderCanvases += OnWillRenderCanvases;
         _active = this;
-        _started = true;
+
+        bool cancelPatched = Patch(
+            cancel,
+            nameof(WheelCancelPrefix),
+            PriorityFirst,
+            null,
+            PriorityLast);
+
+        bool hidePatched = Patch(
+            hideStarted,
+            nameof(WheelHidePrefix),
+            PriorityFirst,
+            nameof(WheelHidePostfix),
+            PriorityLast);
+
+        bool guardPatched = Patch(
+            _differentSessionGuardMethod,
+            nameof(DifferentSessionGuardPrefix),
+            PriorityFirst,
+            null,
+            PriorityLast);
+
+        _started = cancelPatched && hidePatched && guardPatched;
+        if (!_started)
+        {
+            _active = null;
+            _log.LogWarning(
+                "[BF-FOLLOWER-FINALIZE] START_FAILED reason=essential-patch-failed " +
+                "behavior=stock-close-and-cancel");
+            return;
+        }
 
         _log.LogInfo(
-            "[BF-FOLLOWER-LAYOUT-CLOSE] STARTED mode=position-retained-until-hidden " +
-            "scale=restored-once-at-hide-start timeout=2s");
+            "[BF-FOLLOWER-FINALIZE] STARTED " +
+            "visual=last-render-snapshot-then-instant-hide " +
+            "cancel=per-wheel-edge-deduplicated " +
+            "closingSessions=nonblocking timeout=2s");
     }
 
     internal void Tick()
     {
-        ApplyClosingPositions();
+        if (!_started || !_config.IndependentFollowerInteractionsEnabled.Value)
+        {
+            return;
+        }
+
+        CaptureVisibleSnapshots();
+        MaintainClosingWheels();
+        TrimCancelStates();
+        TrimSnapshots();
     }
 
     public void Dispose()
     {
-        Canvas.willRenderCanvases -= OnWillRenderCanvases;
+        foreach (ClosingWheel closing in _closingWheels.Values)
+        {
+            RestoreScaleSafely(closing);
+        }
+
+        _visibleSnapshots.Clear();
         _closingWheels.Clear();
+        _cancelStates.Clear();
         _sessionContracts.Clear();
-        _staleWheelIds.Clear();
+        _staleIds.Clear();
         _started = false;
 
         if (ReferenceEquals(_active, this))
@@ -130,12 +169,13 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
             _active = null;
         }
 
-        _log.LogInfo("[BF-FOLLOWER-LAYOUT-CLOSE] STOPPED");
+        _log.LogInfo("[BF-FOLLOWER-FINALIZE] STOPPED");
     }
 
-    private void OnWillRenderCanvases()
+    private static bool WheelCancelPrefix(object __instance)
     {
-        ApplyClosingPositions();
+        FollowerWheelCloseLayoutRetentionController? active = _active;
+        return active == null || active.TryBeginCancel(__instance);
     }
 
     private static void WheelHidePrefix(object __instance, out HideState __state)
@@ -145,7 +185,83 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
 
     private static void WheelHidePostfix(HideState __state)
     {
-        _active?.RegisterClosingWheel(__state);
+        _active?.FinalizeVisualClose(__state);
+    }
+
+    private static bool DifferentSessionGuardPrefix(
+        object[] __args,
+        ref bool __result)
+    {
+        FollowerWheelCloseLayoutRetentionController? active = _active;
+        if (active == null ||
+            !active._started ||
+            !active._config.IndependentFollowerInteractionsEnabled.Value)
+        {
+            return true;
+        }
+
+        object? excludedInteraction = __args.Length > 0 ? __args[0] : null;
+        int ignoredClosingSessions;
+        int blockingSessions = active.CountBlockingSessions(
+            excludedInteraction,
+            out ignoredClosingSessions);
+
+        if (blockingSessions >= MaximumConcurrentLocalSessions)
+        {
+            return true;
+        }
+
+        if (__args.Length > 1)
+        {
+            __args[1] = null;
+        }
+
+        __result = false;
+
+        if (ignoredClosingSessions > 0)
+        {
+            active._log.LogInfo(
+                "[BF-FOLLOWER-FINALIZE] CLOSING_SESSION_IGNORED count=" +
+                ignoredClosingSessions.ToString(CultureInfo.InvariantCulture) +
+                " blocking=" +
+                blockingSessions.ToString(CultureInfo.InvariantCulture));
+        }
+
+        return false;
+    }
+
+    private bool TryBeginCancel(object wheel)
+    {
+        if (!_started ||
+            !_config.IndependentFollowerInteractionsEnabled.Value ||
+            !IsManagedLocalWheel(wheel))
+        {
+            return true;
+        }
+
+        int wheelId = GetObjectId(wheel);
+        if (wheelId == 0)
+        {
+            return true;
+        }
+
+        float now = Time.unscaledTime;
+        if (_cancelStates.TryGetValue(wheelId, out CancelState? state))
+        {
+            bool duplicate = state.Closing ||
+                now - state.IssuedAt < DuplicateCancelWindowSeconds;
+            if (duplicate)
+            {
+                _log.LogInfo(
+                    "[BF-FOLLOWER-FINALIZE] CANCEL_DUPLICATE_SUPPRESSED wheel=" +
+                    FormatUnityObject(wheel) +
+                    " closing=" + BoolText(state.Closing));
+                return false;
+            }
+        }
+
+        _cancelStates[wheelId] = new CancelState(wheel, now);
+        return true;
     }
 
     private HideState CaptureHideState(object wheel)
@@ -158,18 +274,38 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
         }
 
         RectTransform? rect = ResolveWheelRectTransform(wheel);
-        if (rect == null)
+        int wheelId = GetObjectId(wheel);
+        if (rect == null || wheelId == 0)
         {
             return HideState.Empty;
         }
 
-        int wheelId = GetObjectId(wheel);
-        return wheelId == 0
-            ? HideState.Empty
-            : new HideState(wheel, rect, rect.position, rect.localScale, wheelId);
+        if (_cancelStates.TryGetValue(wheelId, out CancelState? cancelState))
+        {
+            cancelState.Closing = true;
+        }
+        else
+        {
+            _cancelStates[wheelId] = new CancelState(wheel, Time.unscaledTime)
+            {
+                Closing = true
+            };
+        }
+
+        bool cached = _visibleSnapshots.TryGetValue(wheelId, out WheelSnapshot? snapshot);
+        Vector3 position = cached ? snapshot!.Position : rect.position;
+        Vector3 scale = cached ? snapshot!.Scale : rect.localScale;
+
+        return new HideState(
+            wheel,
+            rect,
+            position,
+            scale,
+            wheelId,
+            cached);
     }
 
-    private void RegisterClosingWheel(HideState state)
+    private void FinalizeVisualClose(HideState state)
     {
         if (!state.Active || state.Rect == null)
         {
@@ -178,115 +314,42 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
 
         try
         {
-            // ClearWheel restores the stock scale in another postfix. Reapply the local scale once so
-            // the original hide tween starts from the visible size, then let the tween animate it.
-            state.Rect.position = state.ScreenPosition;
-            state.Rect.localScale = state.LocalScale;
+            // This postfix runs after the stock lifecycle and the interaction controller's cleanup
+            // postfix. The centered tween may continue logically, but it is never rendered.
+            state.Rect.position = state.LastRenderedPosition;
+            state.Rect.localScale = HiddenScale;
 
             _closingWheels[state.WheelId] = new ClosingWheel(
                 state.Wheel,
                 state.Rect,
-                state.ScreenPosition,
+                state.LastRenderedPosition,
+                state.RestoreScale,
                 Time.unscaledTime);
 
             _log.LogInfo(
-                "[BF-FOLLOWER-LAYOUT-CLOSE] PINNED wheel=" +
+                "[BF-FOLLOWER-FINALIZE] HIDDEN wheel=" +
                 FormatUnityObject(state.Wheel) +
-                " position=" + FormatVector(state.ScreenPosition));
+                " position=" + FormatVector(state.LastRenderedPosition) +
+                " source=" + (state.FromCache ? "last-render" : "direct-fallback"));
         }
         catch (Exception exception)
         {
             _log.LogWarning(
-                "[BF-FOLLOWER-LAYOUT-CLOSE] PIN_FAILED error=" +
+                "[BF-FOLLOWER-FINALIZE] HIDE_FAILED error=" +
                 Sanitize(Unwrap(exception).Message));
         }
     }
 
-    private void ApplyClosingPositions()
+    private void CaptureVisibleSnapshots()
     {
-        if (!_started || _closingWheels.Count == 0)
+        object? sessionsObject = GetSessionsObject();
+        if (sessionsObject == null)
         {
             return;
         }
 
-        _staleWheelIds.Clear();
-        foreach (KeyValuePair<int, ClosingWheel> pair in _closingWheels)
+        foreach (object? session in EnumerateSessions(sessionsObject))
         {
-            ClosingWheel closing = pair.Value;
-            string? releaseReason = GetReleaseReason(closing);
-            if (releaseReason != null)
-            {
-                _staleWheelIds.Add(pair.Key);
-                closing.ReleaseReason = releaseReason;
-                continue;
-            }
-
-            try
-            {
-                // Only position is pinned per frame. Scale/alpha remain under the stock hide tween.
-                closing.Rect.position = closing.ScreenPosition;
-            }
-            catch (Exception exception)
-            {
-                _staleWheelIds.Add(pair.Key);
-                closing.ReleaseReason = "position-failed:" + Sanitize(Unwrap(exception).Message);
-            }
-        }
-
-        for (int index = 0; index < _staleWheelIds.Count; index++)
-        {
-            int wheelId = _staleWheelIds[index];
-            if (!_closingWheels.TryGetValue(wheelId, out ClosingWheel? closing))
-            {
-                continue;
-            }
-
-            _closingWheels.Remove(wheelId);
-            _log.LogInfo(
-                "[BF-FOLLOWER-LAYOUT-CLOSE] RELEASED wheelId=" +
-                wheelId.ToString(CultureInfo.InvariantCulture) +
-                " reason=" + Sanitize(closing.ReleaseReason));
-        }
-    }
-
-    private static string? GetReleaseReason(ClosingWheel closing)
-    {
-        if (closing.Wheel is not UnityEngine.Object unityWheel || unityWheel == null)
-        {
-            return "destroyed";
-        }
-
-        if (closing.Wheel is Component component &&
-            !component.gameObject.activeInHierarchy)
-        {
-            return "inactive";
-        }
-
-        return Time.unscaledTime - closing.StartedAt >= MaximumRetentionSeconds
-            ? "timeout"
-            : null;
-    }
-
-    private bool IsManagedLocalWheel(object wheel)
-    {
-        object? controller = _interactionControllerActiveField?.GetValue(null);
-        object? sessionsObject = controller == null
-            ? null
-            : _interactionSessionsField?.GetValue(controller);
-        if (sessionsObject == null)
-        {
-            return false;
-        }
-
-        IEnumerable values = sessionsObject is IDictionary dictionary
-            ? dictionary.Values
-            : sessionsObject as IEnumerable ?? Array.Empty<object>();
-
-        foreach (object? entry in values)
-        {
-            object? session = sessionsObject is IDictionary
-                ? entry
-                : ReadDictionaryEntryValue(entry);
             if (session == null)
             {
                 continue;
@@ -298,8 +361,225 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
                 continue;
             }
 
-            object? candidateWheel = contract.Wheel.GetValue(session);
-            if (SameUnityObject(candidateWheel, wheel))
+            object? wheel = contract.Wheel.GetValue(session);
+            int wheelId = GetObjectId(wheel);
+            if (wheelId == 0 ||
+                _closingWheels.ContainsKey(wheelId) ||
+                wheel is not Component component ||
+                !component.gameObject.activeInHierarchy)
+            {
+                continue;
+            }
+
+            RectTransform? rect = ResolveWheelRectTransform(wheel!);
+            if (rect == null || IsApproximatelyHidden(rect.localScale))
+            {
+                continue;
+            }
+
+            _visibleSnapshots[wheelId] = new WheelSnapshot(
+                rect.position,
+                rect.localScale,
+                Time.unscaledTime);
+        }
+    }
+
+    private void MaintainClosingWheels()
+    {
+        if (_closingWheels.Count == 0)
+        {
+            return;
+        }
+
+        _staleIds.Clear();
+        foreach (KeyValuePair<int, ClosingWheel> pair in _closingWheels)
+        {
+            ClosingWheel closing = pair.Value;
+            string? releaseReason = GetReleaseReason(closing);
+            if (releaseReason != null)
+            {
+                closing.ReleaseReason = releaseReason;
+                _staleIds.Add(pair.Key);
+                continue;
+            }
+
+            try
+            {
+                closing.Rect.position = closing.LastRenderedPosition;
+                closing.Rect.localScale = HiddenScale;
+            }
+            catch (Exception exception)
+            {
+                closing.ReleaseReason =
+                    "visual-write-failed:" + Sanitize(Unwrap(exception).Message);
+                _staleIds.Add(pair.Key);
+            }
+        }
+
+        for (int index = 0; index < _staleIds.Count; index++)
+        {
+            int wheelId = _staleIds[index];
+            if (!_closingWheels.TryGetValue(wheelId, out ClosingWheel? closing))
+            {
+                continue;
+            }
+
+            if (string.Equals(closing.ReleaseReason, "timeout", StringComparison.Ordinal))
+            {
+                ForceInactiveSafely(closing.Wheel);
+            }
+
+            RestoreScaleSafely(closing);
+            _closingWheels.Remove(wheelId);
+            _visibleSnapshots.Remove(wheelId);
+            _cancelStates.Remove(wheelId);
+
+            _log.LogInfo(
+                "[BF-FOLLOWER-FINALIZE] RELEASED wheelId=" +
+                wheelId.ToString(CultureInfo.InvariantCulture) +
+                " reason=" + Sanitize(closing.ReleaseReason));
+        }
+    }
+
+    private void TrimCancelStates()
+    {
+        if (_cancelStates.Count == 0)
+        {
+            return;
+        }
+
+        float now = Time.unscaledTime;
+        _staleIds.Clear();
+
+        foreach (KeyValuePair<int, CancelState> pair in _cancelStates)
+        {
+            CancelState state = pair.Value;
+            if (_closingWheels.ContainsKey(pair.Key))
+            {
+                continue;
+            }
+
+            if (!IsUnityObjectAlive(state.Wheel) ||
+                now - state.IssuedAt >= DuplicateCancelWindowSeconds)
+            {
+                _staleIds.Add(pair.Key);
+            }
+        }
+
+        for (int index = 0; index < _staleIds.Count; index++)
+        {
+            _cancelStates.Remove(_staleIds[index]);
+        }
+    }
+
+    private void TrimSnapshots()
+    {
+        if (_visibleSnapshots.Count == 0)
+        {
+            return;
+        }
+
+        float now = Time.unscaledTime;
+        _staleIds.Clear();
+
+        foreach (KeyValuePair<int, WheelSnapshot> pair in _visibleSnapshots)
+        {
+            if (!_closingWheels.ContainsKey(pair.Key) &&
+                now - pair.Value.CapturedAt >= SnapshotRetentionSeconds)
+            {
+                _staleIds.Add(pair.Key);
+            }
+        }
+
+        for (int index = 0; index < _staleIds.Count; index++)
+        {
+            _visibleSnapshots.Remove(_staleIds[index]);
+        }
+    }
+
+    private int CountBlockingSessions(
+        object? excludedInteraction,
+        out int ignoredClosingSessions)
+    {
+        ignoredClosingSessions = 0;
+        object? sessionsObject = GetSessionsObject();
+        if (sessionsObject == null)
+        {
+            return 0;
+        }
+
+        int excludedId = GetObjectId(excludedInteraction);
+        int blocking = 0;
+
+        foreach (object? session in EnumerateSessions(sessionsObject))
+        {
+            if (session == null)
+            {
+                continue;
+            }
+
+            SessionContract contract = GetSessionContract(session.GetType());
+            if (!contract.IsUsable || contract.GlobalFallback.GetValue(session) is true)
+            {
+                continue;
+            }
+
+            object? interaction = contract.Interaction.GetValue(session);
+            int interactionId = GetObjectId(interaction);
+            if (interactionId == 0 ||
+                (excludedId != 0 && excludedId == interactionId))
+            {
+                continue;
+            }
+
+            object? wheel = contract.Wheel.GetValue(session);
+            bool wheelActive = wheel is Component component &&
+                component.gameObject.activeInHierarchy;
+            bool localConversation = contract.LocalConversation.GetValue(session) is true;
+            float closingSince = ReadSingle(contract.ClosingSince.GetValue(session));
+
+            if (wheelActive || localConversation || closingSince <= 0.0f)
+            {
+                blocking++;
+                continue;
+            }
+
+            ignoredClosingSessions++;
+        }
+
+        return blocking;
+    }
+
+    private object? GetSessionsObject()
+    {
+        object? controller = _interactionControllerActiveField?.GetValue(null);
+        return controller == null
+            ? null
+            : _interactionSessionsField?.GetValue(controller);
+    }
+
+    private bool IsManagedLocalWheel(object wheel)
+    {
+        object? sessionsObject = GetSessionsObject();
+        if (sessionsObject == null)
+        {
+            return false;
+        }
+
+        foreach (object? session in EnumerateSessions(sessionsObject))
+        {
+            if (session == null)
+            {
+                continue;
+            }
+
+            SessionContract contract = GetSessionContract(session.GetType());
+            if (!contract.IsUsable || contract.GlobalFallback.GetValue(session) is true)
+            {
+                continue;
+            }
+
+            if (SameUnityObject(contract.Wheel.GetValue(session), wheel))
             {
                 return true;
             }
@@ -316,10 +596,140 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
         }
 
         SessionContract contract = new(
+            MemberAccessor.Resolve(sessionType, "Interaction"),
             MemberAccessor.Resolve(sessionType, "Wheel"),
+            MemberAccessor.Resolve(sessionType, "ClosingSince"),
+            MemberAccessor.Resolve(sessionType, "LocalConversation"),
             MemberAccessor.Resolve(sessionType, "GlobalFallback"));
+
         _sessionContracts[sessionType] = contract;
         return contract;
+    }
+
+    private static IEnumerable<object?> EnumerateSessions(object sessionsObject)
+    {
+        IEnumerable values = sessionsObject is IDictionary dictionary
+            ? dictionary.Values
+            : sessionsObject as IEnumerable ?? Array.Empty<object>();
+
+        foreach (object? entry in values)
+        {
+            yield return sessionsObject is IDictionary
+                ? entry
+                : ReadDictionaryEntryValue(entry);
+        }
+    }
+
+    private static object? ReadDictionaryEntryValue(object? entry)
+    {
+        if (entry == null)
+        {
+            return null;
+        }
+
+        if (entry is DictionaryEntry dictionaryEntry)
+        {
+            return dictionaryEntry.Value;
+        }
+
+        Type entryType = entry.GetType();
+        return entryType.GetProperty("Value", InstanceFlags)?.GetValue(entry) ??
+            entryType.GetField("value", InstanceFlags)?.GetValue(entry);
+    }
+
+    private static string? GetReleaseReason(ClosingWheel closing)
+    {
+        if (!IsUnityObjectAlive(closing.Wheel))
+        {
+            return "destroyed";
+        }
+
+        if (closing.Wheel is Component component &&
+            !component.gameObject.activeInHierarchy)
+        {
+            return "inactive";
+        }
+
+        return Time.unscaledTime - closing.StartedAt >= MaximumFinalizationSeconds
+            ? "timeout"
+            : null;
+    }
+
+    private static void RestoreScaleSafely(ClosingWheel closing)
+    {
+        try
+        {
+            if (closing.Rect != null)
+            {
+                closing.Rect.localScale = closing.RestoreScale;
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private static void ForceInactiveSafely(object wheel)
+    {
+        try
+        {
+            if (wheel is not Component component || component.gameObject == null)
+            {
+                return;
+            }
+
+            MethodInfo? setActive = component.gameObject.GetType().GetMethod(
+                "SetActive",
+                InstanceFlags,
+                binder: null,
+                types: new[] { typeof(bool) },
+                modifiers: null);
+            setActive?.Invoke(component.gameObject, new object[] { false });
+        }
+        catch
+        {
+        }
+    }
+
+    private bool Patch(
+        MethodBase original,
+        string? prefixName,
+        int prefixPriority,
+        string? postfixName,
+        int postfixPriority)
+    {
+        try
+        {
+            HarmonyMethod? prefix = prefixName == null
+                ? null
+                : new HarmonyMethod(
+                    typeof(FollowerWheelCloseLayoutRetentionController),
+                    prefixName)
+                {
+                    priority = prefixPriority
+                };
+
+            HarmonyMethod? postfix = postfixName == null
+                ? null
+                : new HarmonyMethod(
+                    typeof(FollowerWheelCloseLayoutRetentionController),
+                    postfixName)
+                {
+                    priority = postfixPriority
+                };
+
+            _harmony.Patch(original, prefix, postfix);
+            return true;
+        }
+        catch (Exception exception)
+        {
+            _log.LogWarning(
+                "[BF-FOLLOWER-FINALIZE] PATCH_FAILED method=" +
+                Sanitize(original.DeclaringType?.FullName) + "." +
+                Sanitize(original.Name) +
+                " error=" + Sanitize(Unwrap(exception).Message));
+            return false;
+        }
     }
 
     private static RectTransform? ResolveWheelRectTransform(object wheel)
@@ -379,23 +789,6 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
         return null;
     }
 
-    private static object? ReadDictionaryEntryValue(object? entry)
-    {
-        if (entry == null)
-        {
-            return null;
-        }
-
-        if (entry is DictionaryEntry dictionaryEntry)
-        {
-            return dictionaryEntry.Value;
-        }
-
-        Type entryType = entry.GetType();
-        return entryType.GetProperty("Value", InstanceFlags)?.GetValue(entry) ??
-            entryType.GetField("value", InstanceFlags)?.GetValue(entry);
-    }
-
     private static bool SameUnityObject(object? left, object? right)
     {
         int leftId = GetObjectId(left);
@@ -407,6 +800,31 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
         return value is UnityEngine.Object unityObject && unityObject != null
             ? unityObject.GetInstanceID()
             : 0;
+    }
+
+    private static bool IsUnityObjectAlive(object? value)
+    {
+        return value is UnityEngine.Object unityObject && unityObject != null;
+    }
+
+    private static float ReadSingle(object? value)
+    {
+        try
+        {
+            return value == null
+                ? 0.0f
+                : Convert.ToSingle(value, CultureInfo.InvariantCulture);
+        }
+        catch
+        {
+            return 0.0f;
+        }
+    }
+
+    private static bool IsApproximatelyHidden(Vector3 scale)
+    {
+        return Math.Abs(scale.x) < 0.001f &&
+            Math.Abs(scale.y) < 0.001f;
     }
 
     private static Exception Unwrap(Exception exception)
@@ -435,6 +853,11 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
             value.z.ToString("0.##", CultureInfo.InvariantCulture);
     }
 
+    private static string BoolText(bool value)
+    {
+        return value ? "true" : "false";
+    }
+
     private static string Sanitize(string? value)
     {
         return string.IsNullOrWhiteSpace(value)
@@ -442,25 +865,60 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
             : value.Replace('\r', ' ').Replace('\n', ' ').Replace('|', '/');
     }
 
+    private static Vector3 HiddenScale => new(0.0f, 0.0f, 1.0f);
+
+    private sealed class WheelSnapshot
+    {
+        internal WheelSnapshot(
+            Vector3 position,
+            Vector3 scale,
+            float capturedAt)
+        {
+            Position = position;
+            Scale = scale;
+            CapturedAt = capturedAt;
+        }
+
+        internal Vector3 Position { get; }
+        internal Vector3 Scale { get; }
+        internal float CapturedAt { get; }
+    }
+
     private sealed class ClosingWheel
     {
         internal ClosingWheel(
             object wheel,
             RectTransform rect,
-            Vector3 screenPosition,
+            Vector3 lastRenderedPosition,
+            Vector3 restoreScale,
             float startedAt)
         {
             Wheel = wheel;
             Rect = rect;
-            ScreenPosition = screenPosition;
+            LastRenderedPosition = lastRenderedPosition;
+            RestoreScale = restoreScale;
             StartedAt = startedAt;
         }
 
         internal object Wheel { get; }
         internal RectTransform Rect { get; }
-        internal Vector3 ScreenPosition { get; }
+        internal Vector3 LastRenderedPosition { get; }
+        internal Vector3 RestoreScale { get; }
         internal float StartedAt { get; }
         internal string ReleaseReason { get; set; } = string.Empty;
+    }
+
+    private sealed class CancelState
+    {
+        internal CancelState(object wheel, float issuedAt)
+        {
+            Wheel = wheel;
+            IssuedAt = issuedAt;
+        }
+
+        internal object Wheel { get; }
+        internal float IssuedAt { get; }
+        internal bool Closing { get; set; }
     }
 
     private sealed class HideState
@@ -476,39 +934,57 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
         internal HideState(
             object wheel,
             RectTransform rect,
-            Vector3 screenPosition,
-            Vector3 localScale,
-            int wheelId)
+            Vector3 lastRenderedPosition,
+            Vector3 restoreScale,
+            int wheelId,
+            bool fromCache)
         {
             Active = true;
             Wheel = wheel;
             Rect = rect;
-            ScreenPosition = screenPosition;
-            LocalScale = localScale;
+            LastRenderedPosition = lastRenderedPosition;
+            RestoreScale = restoreScale;
             WheelId = wheelId;
+            FromCache = fromCache;
         }
 
         internal bool Active { get; }
         internal object Wheel { get; }
         internal RectTransform Rect { get; }
-        internal Vector3 ScreenPosition { get; }
-        internal Vector3 LocalScale { get; }
+        internal Vector3 LastRenderedPosition { get; }
+        internal Vector3 RestoreScale { get; }
         internal int WheelId { get; }
+        internal bool FromCache { get; }
     }
 
     private sealed class SessionContract
     {
         internal SessionContract(
+            MemberAccessor interaction,
             MemberAccessor wheel,
+            MemberAccessor closingSince,
+            MemberAccessor localConversation,
             MemberAccessor globalFallback)
         {
+            Interaction = interaction;
             Wheel = wheel;
+            ClosingSince = closingSince;
+            LocalConversation = localConversation;
             GlobalFallback = globalFallback;
         }
 
+        internal MemberAccessor Interaction { get; }
         internal MemberAccessor Wheel { get; }
+        internal MemberAccessor ClosingSince { get; }
+        internal MemberAccessor LocalConversation { get; }
         internal MemberAccessor GlobalFallback { get; }
-        internal bool IsUsable => Wheel.IsUsable && GlobalFallback.IsUsable;
+
+        internal bool IsUsable =>
+            Interaction.IsUsable &&
+            Wheel.IsUsable &&
+            ClosingSince.IsUsable &&
+            LocalConversation.IsUsable &&
+            GlobalFallback.IsUsable;
     }
 
     private sealed class MemberAccessor
