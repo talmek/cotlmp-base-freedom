@@ -6,18 +6,13 @@ using System.Linq;
 using System.Reflection;
 using BepInEx.Logging;
 using HarmonyLib;
-using UnityEngine;
 
 namespace COTLMP.BaseFreedom.Followers;
 
 /// <summary>
-/// Serializes the stock MMConversation singleton across concurrent follower sessions.
-///
-/// Two follower wheels may remain independent, but the game exposes one global conversation
-/// instance. The origin wheel is normally hidden before MMConversation.Play runs, so modal
-/// serialization must also close a single remaining non-origin wheel. This controller preserves
-/// the command-origin session across interaction Close, cancels every remaining non-origin wheel
-/// before the global conversation starts and blocks a second overlapping Play defensively.
+/// Protects the stock MMConversation singleton while two follower wheels are allowed.
+/// The origin wheel is normally hidden before MMConversation.Play, so every remaining
+/// non-origin wheel must be cancelled even when only one wheel is still visible.
 /// </summary>
 internal sealed class FollowerConversationSerializationController : IDisposable
 {
@@ -37,15 +32,14 @@ internal sealed class FollowerConversationSerializationController : IDisposable
     private readonly Harmony _harmony;
     private readonly ManualLogSource _log;
     private readonly PluginConfig _config;
-    private readonly List<MethodBase> _patchedMethods = new();
 
     private FieldInfo? _radialActiveField;
-    private FieldInfo? _radialCurrentExecutionSessionField;
-    private FieldInfo? _radialPendingCommandSessionField;
+    private FieldInfo? _radialExecutionSessionField;
+    private FieldInfo? _radialPendingSessionField;
     private FieldInfo? _radialWheelSessionsField;
-    private FieldInfo? _radialWheelCancelMethodField;
-    private MethodInfo? _radialCollectWheelSessionsMethod;
-    private MethodInfo? _radialBeginWheelScopeMethod;
+    private FieldInfo? _radialCancelMethodField;
+    private MethodInfo? _radialCollectMethod;
+    private MethodInfo? _radialBeginScopeMethod;
 
     private FieldInfo? _interactionControllerActiveField;
     private FieldInfo? _interactionSessionsField;
@@ -72,18 +66,16 @@ internal sealed class FollowerConversationSerializationController : IDisposable
 
         Type radialType = typeof(FollowerInteractionRadialIsolationController);
         _radialActiveField = radialType.GetField("_active", StaticFlags);
-        _radialCurrentExecutionSessionField = radialType.GetField(
+        _radialExecutionSessionField = radialType.GetField(
             "_currentExecutionSession",
             StaticFlags);
-        _radialPendingCommandSessionField = radialType.GetField(
+        _radialPendingSessionField = radialType.GetField(
             "_pendingCommandSession",
             InstanceFlags);
         _radialWheelSessionsField = radialType.GetField("_wheelSessions", InstanceFlags);
-        _radialWheelCancelMethodField = radialType.GetField("_wheelCancelMethod", InstanceFlags);
-        _radialCollectWheelSessionsMethod = radialType.GetMethod(
-            "CollectWheelSessions",
-            InstanceFlags);
-        _radialBeginWheelScopeMethod = radialType.GetMethod("BeginWheelScope", InstanceFlags);
+        _radialCancelMethodField = radialType.GetField("_wheelCancelMethod", InstanceFlags);
+        _radialCollectMethod = radialType.GetMethod("CollectWheelSessions", InstanceFlags);
+        _radialBeginScopeMethod = radialType.GetMethod("BeginWheelScope", InstanceFlags);
 
         Type interactionControllerType = typeof(IndependentFollowerInteractionController);
         _interactionControllerActiveField = interactionControllerType.GetField(
@@ -109,18 +101,7 @@ internal sealed class FollowerConversationSerializationController : IDisposable
                 string.Equals(method.Name, "DoClose", StringComparison.Ordinal) &&
                 method.GetParameters().Length == 3);
 
-        if (_radialActiveField == null ||
-            _radialCurrentExecutionSessionField == null ||
-            _radialPendingCommandSessionField == null ||
-            _radialWheelSessionsField == null ||
-            _radialWheelCancelMethodField == null ||
-            _radialCollectWheelSessionsMethod == null ||
-            _radialBeginWheelScopeMethod == null ||
-            _interactionControllerActiveField == null ||
-            _interactionSessionsField == null ||
-            interactionType == null ||
-            play == null ||
-            doClose == null)
+        if (!HasRuntimeContracts() || interactionType == null || play == null || doClose == null)
         {
             _log.LogWarning(
                 "[BF-FOLLOWER-CONVERSATION] START_FAILED reason=serialization-contract-missing " +
@@ -185,7 +166,6 @@ internal sealed class FollowerConversationSerializationController : IDisposable
     public void Dispose()
     {
         _activeConversationSession = null;
-        _patchedMethods.Clear();
         _started = false;
 
         if (ReferenceEquals(_active, this))
@@ -194,6 +174,19 @@ internal sealed class FollowerConversationSerializationController : IDisposable
         }
 
         _log.LogInfo("[BF-FOLLOWER-CONVERSATION] STOPPED");
+    }
+
+    private bool HasRuntimeContracts()
+    {
+        return _radialActiveField != null &&
+            _radialExecutionSessionField != null &&
+            _radialPendingSessionField != null &&
+            _radialWheelSessionsField != null &&
+            _radialCancelMethodField != null &&
+            _radialCollectMethod != null &&
+            _radialBeginScopeMethod != null &&
+            _interactionControllerActiveField != null &&
+            _interactionSessionsField != null;
     }
 
     private static void InteractionClosePrefix(
@@ -290,8 +283,8 @@ internal sealed class FollowerConversationSerializationController : IDisposable
     private object? ResolveOriginSession()
     {
         object? radial = _radialActiveField?.GetValue(null);
-        return _radialCurrentExecutionSessionField?.GetValue(null) ??
-            (radial == null ? null : _radialPendingCommandSessionField?.GetValue(radial));
+        return _radialExecutionSessionField?.GetValue(null) ??
+            (radial == null ? null : _radialPendingSessionField?.GetValue(radial));
     }
 
     private void RestorePendingSession(object? session)
@@ -302,14 +295,9 @@ internal sealed class FollowerConversationSerializationController : IDisposable
         }
 
         object? radial = _radialActiveField?.GetValue(null);
-        if (radial == null)
+        if (radial != null && _radialPendingSessionField?.GetValue(radial) == null)
         {
-            return;
-        }
-
-        if (_radialPendingCommandSessionField?.GetValue(radial) == null)
-        {
-            _radialPendingCommandSessionField.SetValue(radial, session);
+            _radialPendingSessionField.SetValue(radial, session);
         }
     }
 
@@ -323,20 +311,20 @@ internal sealed class FollowerConversationSerializationController : IDisposable
 
         try
         {
-            _radialCollectWheelSessionsMethod?.Invoke(radial, null);
-            object? wheelSessionsObject = _radialWheelSessionsField?.GetValue(radial);
-            MethodInfo? cancelMethod = _radialWheelCancelMethodField?.GetValue(radial) as MethodInfo;
-            if (wheelSessionsObject is not IEnumerable wheelSessions || cancelMethod == null)
+            _radialCollectMethod?.Invoke(radial, null);
+            object? sessionsObject = _radialWheelSessionsField?.GetValue(radial);
+            MethodInfo? cancelMethod = _radialCancelMethodField?.GetValue(radial) as MethodInfo;
+            if (sessionsObject is not IEnumerable wheelSessions || cancelMethod == null)
             {
                 return 0;
             }
 
             List<object> snapshot = new();
-            foreach (object? item in wheelSessions)
+            foreach (object? entry in wheelSessions)
             {
-                if (item != null)
+                if (entry != null)
                 {
-                    snapshot.Add(item);
+                    snapshot.Add(entry);
                 }
             }
 
@@ -353,7 +341,7 @@ internal sealed class FollowerConversationSerializationController : IDisposable
                 object? scope = null;
                 try
                 {
-                    scope = _radialBeginWheelScopeMethod?.Invoke(radial, new[] { wheel });
+                    scope = _radialBeginScopeMethod?.Invoke(radial, new[] { wheel });
                     cancelMethod.Invoke(wheel, null);
                     released++;
                 }
@@ -427,9 +415,7 @@ internal sealed class FollowerConversationSerializationController : IDisposable
 
         try
         {
-            scope.GetType()
-                .GetMethod("Restore", InstanceFlags)?
-                .Invoke(scope, null);
+            scope.GetType().GetMethod("Restore", InstanceFlags)?.Invoke(scope, null);
         }
         catch
         {
@@ -447,39 +433,10 @@ internal sealed class FollowerConversationSerializationController : IDisposable
     {
         try
         {
-            HarmonyMethod? prefix = prefixName == null
-                ? null
-                : new HarmonyMethod(
-                    typeof(FollowerConversationSerializationController),
-                    prefixName)
-                {
-                    priority = prefixPriority
-                };
-
-            HarmonyMethod? postfix = postfixName == null
-                ? null
-                : new HarmonyMethod(
-                    typeof(FollowerConversationSerializationController),
-                    postfixName)
-                {
-                    priority = postfixPriority
-                };
-
-            HarmonyMethod? finalizer = finalizerName == null
-                ? null
-                : new HarmonyMethod(
-                    typeof(FollowerConversationSerializationController),
-                    finalizerName)
-                {
-                    priority = finalizerPriority
-                };
-
-            _harmony.Patch(
-                original,
-                prefix,
-                postfix,
-                finalizer: finalizer);
-            _patchedMethods.Add(original);
+            HarmonyMethod? prefix = CreateHarmonyMethod(prefixName, prefixPriority);
+            HarmonyMethod? postfix = CreateHarmonyMethod(postfixName, postfixPriority);
+            HarmonyMethod? finalizer = CreateHarmonyMethod(finalizerName, finalizerPriority);
+            _harmony.Patch(original, prefix, postfix, finalizer: finalizer);
             return true;
         }
         catch (Exception exception)
@@ -491,6 +448,16 @@ internal sealed class FollowerConversationSerializationController : IDisposable
                 " error=" + Sanitize(Unwrap(exception).Message));
             return false;
         }
+    }
+
+    private static HarmonyMethod? CreateHarmonyMethod(string? name, int priority)
+    {
+        return name == null
+            ? null
+            : new HarmonyMethod(typeof(FollowerConversationSerializationController), name)
+            {
+                priority = priority
+            };
     }
 
     private static object? ReadMemberValue(object? instance, string memberName)
@@ -541,7 +508,8 @@ internal sealed class FollowerConversationSerializationController : IDisposable
             return true;
         }
 
-        if (left is Object leftObject && right is Object rightObject)
+        if (left is UnityEngine.Object leftObject &&
+            right is UnityEngine.Object rightObject)
         {
             return leftObject != null &&
                 rightObject != null &&
@@ -554,7 +522,7 @@ internal sealed class FollowerConversationSerializationController : IDisposable
     private static string FormatOwner(object? session)
     {
         object? owner = ReadMemberValue(session, "Owner");
-        if (owner is Object unityObject && unityObject != null)
+        if (owner is UnityEngine.Object unityObject && unityObject != null)
         {
             return Sanitize(owner.GetType().FullName) + ":" +
                 Sanitize(unityObject.name) + "#" +
