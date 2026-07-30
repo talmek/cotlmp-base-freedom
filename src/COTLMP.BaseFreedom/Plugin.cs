@@ -92,6 +92,10 @@ public sealed class Plugin : BaseUnityPlugin
                     Settings);
             _followerInteractionOwnerIsolationController.Start();
 
+            FollowerInteractionModalSerializationPatch.Install(
+                _harmony,
+                Log);
+
             _followerInteractionWheelLayoutController = new FollowerInteractionWheelLayoutController(
                 Log,
                 Settings);
