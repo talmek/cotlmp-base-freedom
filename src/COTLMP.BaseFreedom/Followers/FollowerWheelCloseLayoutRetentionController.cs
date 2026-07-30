@@ -10,15 +10,17 @@ using UnityEngine;
 namespace COTLMP.BaseFreedom.Followers;
 
 /// <summary>
-/// Finalizes local follower wheels without letting the stock centered layout become visible.
+/// Finalizes locally positioned follower wheels without allowing the stock centered hide tween to
+/// reach a rendered frame.
 ///
-/// The stock cancel/command path can reset the wheel RectTransform before OnHideStarted.
-/// This controller therefore caches the last pose rendered by the local layout in LateUpdate,
-/// hides the wheel immediately after the stock hide lifecycle starts, and lets the original
-/// callbacks finish while the centered tween remains invisible.
+/// The last visible pose is sampled after the owner layout has run. Closing is intercepted at the
+/// earliest available Hide / OnHideStarted edge, hidden immediately, and then enforced again in
+/// Canvas.willRenderCanvases. The original lifecycle still runs, so callbacks and pooled UI cleanup
+/// remain stock-owned.
 ///
-/// It also deduplicates repeated cancel dispatches for the same wheel and ignores sessions that
-/// are only waiting for close-grace cleanup when deciding whether a new local interaction fits.
+/// The controller also deduplicates repeated cancel edges and treats close-grace-only sessions as
+/// non-blocking. Per-frame snapshots are value types and are updated in place to avoid sustained GC
+/// pressure while two follower wheels are open.
 /// </summary>
 internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
 {
@@ -36,6 +38,8 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
 
     private static readonly BindingFlags StaticFlags =
         BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+
+    private static readonly Vector3 HiddenScale = new(0.0f, 0.0f, 1.0f);
 
     private static FollowerWheelCloseLayoutRetentionController? _active;
 
@@ -81,6 +85,9 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
         MethodInfo? hideStarted = wheelType == null
             ? null
             : FindMethodInHierarchy(wheelType, "OnHideStarted", 0);
+        MethodInfo? hide = wheelType == null
+            ? null
+            : FindMethodInHierarchy(wheelType, "Hide", 1);
         MethodInfo? cancel = wheelType == null
             ? null
             : FindMethodInHierarchy(wheelType, "OnCancelButtonInput", 0);
@@ -106,11 +113,18 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
             null,
             PriorityLast);
 
-        bool hidePatched = Patch(
+        bool hideStartedPatched = Patch(
             hideStarted,
-            nameof(WheelHidePrefix),
+            nameof(WheelHideStartedPrefix),
             PriorityFirst,
-            nameof(WheelHidePostfix),
+            nameof(WheelHideStartedPostfix),
+            PriorityLast);
+
+        bool hideEntryPatched = hide == null || ReferenceEquals(hide, hideStarted) || Patch(
+            hide,
+            nameof(WheelHideEntryPrefix),
+            PriorityFirst,
+            nameof(WheelHideEntryPostfix),
             PriorityLast);
 
         bool guardPatched = Patch(
@@ -120,7 +134,7 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
             null,
             PriorityLast);
 
-        _started = cancelPatched && hidePatched && guardPatched;
+        _started = cancelPatched && hideStartedPatched && guardPatched;
         if (!_started)
         {
             _active = null;
@@ -130,11 +144,15 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
             return;
         }
 
+        Canvas.willRenderCanvases += OnWillRenderCanvases;
+
         _log.LogInfo(
             "[BF-FOLLOWER-FINALIZE] STARTED " +
-            "visual=last-render-snapshot-then-instant-hide " +
+            "visual=pre-hide-plus-last-render-guard " +
+            "renderGuard=will-render-canvases " +
+            "hideEntry=" + (hideEntryPatched ? "patched" : "fallback-on-hide-started") + " " +
             "cancel=per-wheel-edge-deduplicated " +
-            "closingSessions=nonblocking timeout=2s");
+            "snapshots=value-type-in-place closingSessions=nonblocking timeout=2s");
     }
 
     internal void Tick()
@@ -144,14 +162,15 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
             return;
         }
 
-        CaptureVisibleSnapshots();
-        MaintainClosingWheels();
+        CleanupClosingWheels();
         TrimCancelStates();
         TrimSnapshots();
     }
 
     public void Dispose()
     {
+        Canvas.willRenderCanvases -= OnWillRenderCanvases;
+
         foreach (ClosingWheel closing in _closingWheels.Values)
         {
             RestoreScaleSafely(closing);
@@ -172,20 +191,44 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
         _log.LogInfo("[BF-FOLLOWER-FINALIZE] STOPPED");
     }
 
+    private void OnWillRenderCanvases()
+    {
+        if (!_started || !_config.IndependentFollowerInteractionsEnabled.Value)
+        {
+            return;
+        }
+
+        // The owner layout controller subscribes before this controller. Therefore this callback
+        // samples the final visible owner-relative pose first, then wins the final write for wheels
+        // that entered their stock hide lifecycle during the current frame.
+        CaptureVisibleSnapshots();
+        EnforceAllClosingWheelsHidden();
+    }
+
     private static bool WheelCancelPrefix(object __instance)
     {
         FollowerWheelCloseLayoutRetentionController? active = _active;
         return active == null || active.TryBeginCancel(__instance);
     }
 
-    private static void WheelHidePrefix(object __instance, out HideState __state)
+    private static void WheelHideEntryPrefix(object __instance)
     {
-        __state = _active?.CaptureHideState(__instance) ?? HideState.Empty;
+        _active?.BeginVisualClose(__instance, "hide-prefix");
     }
 
-    private static void WheelHidePostfix(HideState __state)
+    private static void WheelHideEntryPostfix(object __instance)
     {
-        _active?.FinalizeVisualClose(__state);
+        _active?.EnforceHiddenByWheel(__instance);
+    }
+
+    private static void WheelHideStartedPrefix(object __instance)
+    {
+        _active?.BeginVisualClose(__instance, "hide-started-prefix");
+    }
+
+    private static void WheelHideStartedPostfix(object __instance)
+    {
+        _active?.EnforceHiddenByWheel(__instance);
     }
 
     private static bool DifferentSessionGuardPrefix(
@@ -264,21 +307,40 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
         return true;
     }
 
-    private HideState CaptureHideState(object wheel)
+    private void BeginVisualClose(object wheel, string phase)
     {
         if (!_started ||
-            !_config.IndependentFollowerInteractionsEnabled.Value ||
-            !IsManagedLocalWheel(wheel))
+            !_config.IndependentFollowerInteractionsEnabled.Value)
         {
-            return HideState.Empty;
+            return;
+        }
+
+        int wheelId = GetObjectId(wheel);
+        if (wheelId == 0)
+        {
+            return;
+        }
+
+        if (_closingWheels.TryGetValue(wheelId, out ClosingWheel? existing))
+        {
+            EnforceHidden(existing);
+            return;
+        }
+
+        if (!IsManagedLocalWheel(wheel))
+        {
+            return;
         }
 
         RectTransform? rect = ResolveWheelRectTransform(wheel);
-        int wheelId = GetObjectId(wheel);
-        if (rect == null || wheelId == 0)
+        if (rect == null)
         {
-            return HideState.Empty;
+            return;
         }
+
+        bool cached = _visibleSnapshots.TryGetValue(wheelId, out WheelSnapshot snapshot);
+        Vector3 position = cached ? snapshot.Position : rect.position;
+        Vector3 restoreScale = cached ? snapshot.Scale : rect.localScale;
 
         if (_cancelStates.TryGetValue(wheelId, out CancelState? cancelState))
         {
@@ -292,51 +354,67 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
             };
         }
 
-        bool cached = _visibleSnapshots.TryGetValue(wheelId, out WheelSnapshot? snapshot);
-        Vector3 position = cached ? snapshot!.Position : rect.position;
-        Vector3 scale = cached ? snapshot!.Scale : rect.localScale;
-
-        return new HideState(
+        ClosingWheel closing = new(
             wheel,
             rect,
             position,
-            scale,
-            wheelId,
-            cached);
+            restoreScale,
+            Time.unscaledTime,
+            cached ? "last-render" : "direct-fallback");
+
+        _closingWheels[wheelId] = closing;
+        EnforceHidden(closing);
+
+        _log.LogInfo(
+            "[BF-FOLLOWER-FINALIZE] HIDDEN wheel=" +
+            FormatUnityObject(wheel) +
+            " position=" + FormatVector(position) +
+            " source=" + closing.Source +
+            " phase=" + phase);
     }
 
-    private void FinalizeVisualClose(HideState state)
+    private void EnforceHiddenByWheel(object wheel)
     {
-        if (!state.Active || state.Rect == null)
+        int wheelId = GetObjectId(wheel);
+        if (wheelId != 0 &&
+            _closingWheels.TryGetValue(wheelId, out ClosingWheel? closing))
+        {
+            EnforceHidden(closing);
+        }
+    }
+
+    private void EnforceAllClosingWheelsHidden()
+    {
+        if (_closingWheels.Count == 0)
         {
             return;
         }
 
+        foreach (ClosingWheel closing in _closingWheels.Values)
+        {
+            EnforceHidden(closing);
+        }
+    }
+
+    private void EnforceHidden(ClosingWheel closing)
+    {
         try
         {
-            // This postfix runs after the stock lifecycle and the interaction controller's cleanup
-            // postfix. The centered tween may continue logically, but it is never rendered.
-            state.Rect.position = state.LastRenderedPosition;
-            state.Rect.localScale = HiddenScale;
+            if (closing.Rect == null)
+            {
+                return;
+            }
 
-            _closingWheels[state.WheelId] = new ClosingWheel(
-                state.Wheel,
-                state.Rect,
-                state.LastRenderedPosition,
-                state.RestoreScale,
-                Time.unscaledTime);
-
-            _log.LogInfo(
-                "[BF-FOLLOWER-FINALIZE] HIDDEN wheel=" +
-                FormatUnityObject(state.Wheel) +
-                " position=" + FormatVector(state.LastRenderedPosition) +
-                " source=" + (state.FromCache ? "last-render" : "direct-fallback"));
+            closing.Rect.position = closing.LastRenderedPosition;
+            closing.Rect.localScale = HiddenScale;
         }
         catch (Exception exception)
         {
-            _log.LogWarning(
-                "[BF-FOLLOWER-FINALIZE] HIDE_FAILED error=" +
-                Sanitize(Unwrap(exception).Message));
+            if (string.IsNullOrEmpty(closing.ReleaseReason))
+            {
+                closing.ReleaseReason =
+                    "visual-write-failed:" + Sanitize(Unwrap(exception).Message);
+            }
         }
     }
 
@@ -348,6 +426,7 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
             return;
         }
 
+        float now = Time.unscaledTime;
         foreach (object? session in EnumerateSessions(sessionsObject))
         {
             if (session == null)
@@ -380,11 +459,11 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
             _visibleSnapshots[wheelId] = new WheelSnapshot(
                 rect.position,
                 rect.localScale,
-                Time.unscaledTime);
+                now);
         }
     }
 
-    private void MaintainClosingWheels()
+    private void CleanupClosingWheels()
     {
         if (_closingWheels.Count == 0)
         {
@@ -395,25 +474,17 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
         foreach (KeyValuePair<int, ClosingWheel> pair in _closingWheels)
         {
             ClosingWheel closing = pair.Value;
-            string? releaseReason = GetReleaseReason(closing);
-            if (releaseReason != null)
+            string? releaseReason = string.IsNullOrEmpty(closing.ReleaseReason)
+                ? GetReleaseReason(closing)
+                : closing.ReleaseReason;
+
+            if (releaseReason == null)
             {
-                closing.ReleaseReason = releaseReason;
-                _staleIds.Add(pair.Key);
                 continue;
             }
 
-            try
-            {
-                closing.Rect.position = closing.LastRenderedPosition;
-                closing.Rect.localScale = HiddenScale;
-            }
-            catch (Exception exception)
-            {
-                closing.ReleaseReason =
-                    "visual-write-failed:" + Sanitize(Unwrap(exception).Message);
-                _staleIds.Add(pair.Key);
-            }
+            closing.ReleaseReason = releaseReason;
+            _staleIds.Add(pair.Key);
         }
 
         for (int index = 0; index < _staleIds.Count; index++)
@@ -865,9 +936,7 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
             : value.Replace('\r', ' ').Replace('\n', ' ').Replace('|', '/');
     }
 
-    private static Vector3 HiddenScale => new(0.0f, 0.0f, 1.0f);
-
-    private sealed class WheelSnapshot
+    private readonly struct WheelSnapshot
     {
         internal WheelSnapshot(
             Vector3 position,
@@ -891,13 +960,15 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
             RectTransform rect,
             Vector3 lastRenderedPosition,
             Vector3 restoreScale,
-            float startedAt)
+            float startedAt,
+            string source)
         {
             Wheel = wheel;
             Rect = rect;
             LastRenderedPosition = lastRenderedPosition;
             RestoreScale = restoreScale;
             StartedAt = startedAt;
+            Source = source;
         }
 
         internal object Wheel { get; }
@@ -905,6 +976,7 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
         internal Vector3 LastRenderedPosition { get; }
         internal Vector3 RestoreScale { get; }
         internal float StartedAt { get; }
+        internal string Source { get; }
         internal string ReleaseReason { get; set; } = string.Empty;
     }
 
@@ -919,42 +991,6 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
         internal object Wheel { get; }
         internal float IssuedAt { get; }
         internal bool Closing { get; set; }
-    }
-
-    private sealed class HideState
-    {
-        internal static HideState Empty { get; } = new();
-
-        private HideState()
-        {
-            Wheel = null!;
-            Rect = null!;
-        }
-
-        internal HideState(
-            object wheel,
-            RectTransform rect,
-            Vector3 lastRenderedPosition,
-            Vector3 restoreScale,
-            int wheelId,
-            bool fromCache)
-        {
-            Active = true;
-            Wheel = wheel;
-            Rect = rect;
-            LastRenderedPosition = lastRenderedPosition;
-            RestoreScale = restoreScale;
-            WheelId = wheelId;
-            FromCache = fromCache;
-        }
-
-        internal bool Active { get; }
-        internal object Wheel { get; }
-        internal RectTransform Rect { get; }
-        internal Vector3 LastRenderedPosition { get; }
-        internal Vector3 RestoreScale { get; }
-        internal int WheelId { get; }
-        internal bool FromCache { get; }
     }
 
     private sealed class SessionContract
