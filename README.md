@@ -26,13 +26,50 @@ Interfaces realmente globais (conversa, resumo do seguidor, seletor de item) tê
 vez, preservado desde quem iniciou. Quests, tutoriais, level-up, seguidores únicos, estados
 amaldiçoados especiais e sequências cinematográficas continuam integralmente no fluxo original.
 
+## Suporte oficial
+
+**Dois jogadores locais: Player 1 e Player 2.** O projeto não implementa nem anuncia suporte para
+três ou quatro jogadores.
+
+Requer uma base multiplayer compatível já instalada (o pacote COTLMP modifica o `Assembly-CSharp`
+do jogo). O Base Freedom é um plugin BepInEx **independente** dos addons opcionais — não depende
+nominalmente de `Multiplayer Expansion`, `Enemy Spawn Scaling`, `Room Size Scaling` ou
+`Tarot Addon`, e não os modifica.
+
+## Expansão cooperativa (0.15.0, experimental)
+
+Módulos adicionais, todos **desligados por padrão**:
+
+| Módulo | Seção | Estado |
+|---|---|---|
+| Recuperação automática | `[Recovery]` | implementado |
+| Ping cooperativo | `[Coop Ping]` | implementado |
+| Câmera cooperativa | `[Smart Camera]` | implementado (detecção; leash e teleporte não) |
+| Transições aprimoradas | `[Area Transitions]` | parcial |
+| Indicadores de ownership | `[Ownership Indicators]` | não implementado |
+| Prompts independentes | `[Independent Prompts]` | não implementado |
+| Construção cooperativa | `[Coop Building]` | não implementado |
+| Trabalhos independentes | `[Independent Base Work]` | não implementado |
+
+Habilitar:
+
+```powershell
+.\tools\configure-coop-expansion.ps1 -GamePath "CAMINHO_DO_JOGO" -EnableAll
+```
+
+O script altera apenas as chaves dos módulos pedidos e faz backup antes.
+
+**Risco experimental:** nenhum módulo da expansão foi validado em sessão real de dois jogadores.
+Consulte [`docs/coop-expansion-0.15.0.md`](docs/coop-expansion-0.15.0.md) e
+[`docs/coop-expansion-test-matrix.md`](docs/coop-expansion-test-matrix.md).
+
 ## Estado atual
 
-Versão 0.14.0. Todas as funcionalidades vêm **desligadas por padrão** e são habilitadas em
+Versão 0.15.0. Todas as funcionalidades vêm **desligadas por padrão** e são habilitadas em
 `BepInEx/config/com.kauay.cotlmp.basefreedom.cfg`.
 
 Consulte [`docs/base-freedom-hardening-0.14.0.md`](docs/base-freedom-hardening-0.14.0.md) para o
-estado de validação mais recente.
+endurecimento de lifecycle mais recente.
 
 ## Diagnóstico
 
