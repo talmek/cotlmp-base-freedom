@@ -56,6 +56,29 @@ internal static class Program
         TeleportRefusesWithoutLayerContracts();
         PhysicsCacheHoldsBothPlayers();
 
+        PlacementOperationHoldsCursorOnlyWhilePositioning();
+        PlacementOperationDistinguishesMoveFromNewBuild();
+        PlacementOperationGoesStaleWithGenerationAndOwner();
+        UnconfirmedOperationIsTheOneThatRestoresPose();
+        BuilderScopeCarriesOwnerAndNestsSafely();
+        BuilderScopeIsEmptyOutsideACallback();
+        BuilderScopeSurvivesUnbalancedExit();
+
+        AdaptersDeclareTheirOwnStateContracts();
+        HarvestMayCompleteInsideItsEntryCall();
+        MenuFamiliesResolveToTheirCorrectedAdapters();
+        MenulessStationsDoNotHoldTheStationSurface();
+        ItemSelectorFamilyUsesCallbackPolicy();
+        StateExitNeedsAnObservedActionState();
+        CallbackPolicyEndsOnCallbackOrOnLostMenu();
+        MenuClosePolicyNeedsABoundMenu();
+        ExecutionCarriesPreStockStateAndSnapshot();
+
+        GlobalSurfaceTickBelongsToTheRuntimeContext();
+        MenuResolutionUsesSnapshotDeltaNotRecency();
+        OwnershipPublicationsAreDurableNotPerCall();
+        TransitionZeroesExecutionsInsideTheBoundary();
+
         if (_failures > 0)
         {
             Console.Error.WriteLine($"Smoke tests failed: {_failures}");
@@ -678,6 +701,437 @@ internal static class Program
         Assert(
             source.Contains("ResetCaches"),
             "the cache must be droppable on scene transition");
+    }
+
+    // ---- 0.19.0: singleton placement cursor -----------------------------------------------------
+
+    private static CoopPlacementOperation NewOperation(
+        object? movedStructure = null,
+        CoopPlayerSlot slot = CoopPlayerSlot.Player1)
+    {
+        return new CoopPlacementOperation(
+            operationId: 1,
+            owner: new object(),
+            slot: slot,
+            sourceRegion: new object(),
+            sourceMenu: new object(),
+            movedStructure: movedStructure,
+            createdAt: 0.0f);
+    }
+
+    // Only one operation may hold the singleton cursor, and it holds it exactly while positioning
+    // or confirming. Browsing a catalogue must not count, or the second player could never open one.
+    private static void PlacementOperationHoldsCursorOnlyWhilePositioning()
+    {
+        CoopPlacementOperation operation = NewOperation();
+
+        Assert(
+            operation.State == CoopPlacementOperationState.Requested,
+            "a new operation starts as Requested");
+        Assert(!operation.HoldsCursor, "a requested operation must not hold the cursor");
+
+        operation.State = CoopPlacementOperationState.WaitingForCursor;
+        Assert(!operation.HoldsCursor, "waiting for the cursor is not holding it");
+
+        operation.State = CoopPlacementOperationState.Positioning;
+        Assert(operation.HoldsCursor, "positioning must hold the cursor");
+
+        operation.State = CoopPlacementOperationState.Confirming;
+        Assert(operation.HoldsCursor, "confirming must still hold the cursor");
+
+        operation.State = CoopPlacementOperationState.Completed;
+        Assert(!operation.HoldsCursor, "a completed operation must release the cursor");
+
+        operation.State = CoopPlacementOperationState.Cancelled;
+        Assert(!operation.HoldsCursor, "a cancelled operation must release the cursor");
+
+        operation.State = CoopPlacementOperationState.Failed;
+        Assert(!operation.HoldsCursor, "a failed operation must release the cursor");
+    }
+
+    private static void PlacementOperationDistinguishesMoveFromNewBuild()
+    {
+        Assert(!NewOperation().IsMove, "a placement with no structure is a new build");
+        Assert(NewOperation(new object()).IsMove, "a placement carrying a structure is a move");
+    }
+
+    private static void PlacementOperationGoesStaleWithGenerationAndOwner()
+    {
+        CoopPlacementOperation operation = NewOperation();
+        Assert(!operation.IsStale, "a fresh operation must not be stale");
+
+        FollowerSceneGeneration.Advance();
+        Assert(
+            operation.IsStale,
+            "an operation from a previous scene generation must be stale");
+    }
+
+    // The rule that decides whether a move is undone: confirmation, never the exit path.
+    private static void UnconfirmedOperationIsTheOneThatRestoresPose()
+    {
+        CoopPlacementOperation moved = NewOperation(new object());
+        Assert(!moved.Confirmed, "a move starts unconfirmed");
+
+        moved.Confirmed = true;
+        Assert(
+            moved.Confirmed && moved.IsMove,
+            "a confirmed move keeps its new pose regardless of how the operation ends");
+
+        string source = ReadSource("Coop", "CoopBuildingFeature.cs");
+        Assert(
+            !source.Contains("restoreOriginalPose: false"),
+            "no exit path may hard-code 'do not restore'; the confirmation flag decides");
+        Assert(
+            source.Contains("ForceReleaseForManualRecovery"),
+            "manual recovery must have a path that restores unconfirmed work");
+    }
+
+    private static void BuilderScopeCarriesOwnerAndNestsSafely()
+    {
+        BuilderCallbackScope.Reset();
+
+        object outer = new();
+        object inner = new();
+
+        BuilderCallbackScope.Enter(outer);
+        Assert(ReferenceEquals(BuilderCallbackScope.Current, outer), "the scope carries its session");
+
+        BuilderCallbackScope.Enter(inner);
+        Assert(
+            ReferenceEquals(BuilderCallbackScope.Current, outer),
+            "a nested stock call must not replace the owner of the outer callback");
+
+        BuilderCallbackScope.Exit();
+        Assert(
+            ReferenceEquals(BuilderCallbackScope.Current, outer),
+            "leaving the nested call must keep the outer owner");
+
+        BuilderCallbackScope.Exit();
+        Assert(BuilderCallbackScope.Current == null, "the scope must be empty once fully exited");
+    }
+
+    private static void BuilderScopeIsEmptyOutsideACallback()
+    {
+        BuilderCallbackScope.Reset();
+        Assert(!BuilderCallbackScope.IsActive, "no callback is running");
+        Assert(
+            BuilderCallbackScope.Current == null,
+            "outside a callback the owner must be unknown, never guessed");
+    }
+
+    private static void BuilderScopeSurvivesUnbalancedExit()
+    {
+        BuilderCallbackScope.Reset();
+        BuilderCallbackScope.Exit();
+        BuilderCallbackScope.Exit();
+
+        Assert(
+            BuilderCallbackScope.Current == null && !BuilderCallbackScope.IsActive,
+            "an extra exit must not push the depth negative or resurrect a session");
+
+        object session = new();
+        BuilderCallbackScope.Enter(session);
+        Assert(
+            ReferenceEquals(BuilderCallbackScope.Current, session),
+            "the scope must still work after unbalanced exits");
+        BuilderCallbackScope.Reset();
+    }
+
+    // ---- 0.19.0: routine state, menu and callback lifecycles ------------------------------------
+
+    private static void AdaptersDeclareTheirOwnStateContracts()
+    {
+        CleaningRoutineAdapter cleaning = new();
+        BurialRoutineAdapter burial = new();
+
+        Assert(
+            cleaning.AcceptsActionState("CustomAnimation"),
+            "cleaning must accept the state Interaction_Poop parks the player in");
+        Assert(
+            !cleaning.AcceptsActionState("Dodging"),
+            "cleaning must not treat an unrelated state as its action state");
+        Assert(
+            burial.AcceptsActionState("CustomAction"),
+            "burial must accept the state Interaction_DigGrave parks the player in");
+        Assert(
+            !burial.AcceptsActionState("CustomAnimationXYZ"),
+            "state matching must be exact, not a prefix");
+        Assert(
+            burial.ObservationWindowSeconds > cleaning.ObservationWindowSeconds,
+            "a family with a longer entry animation must declare a longer window");
+    }
+
+    private static void HarvestMayCompleteInsideItsEntryCall()
+    {
+        HarvestRoutineAdapter harvest = new();
+
+        Assert(
+            harvest.MayCompleteSynchronously,
+            "harvest never writes CURRENT_STATE, so a missing state change is normal");
+        Assert(
+            harvest.AcceptsActionState("anything"),
+            "a family with no declared states accepts any state other than the entry one");
+        Assert(
+            !new CleaningRoutineAdapter().MayCompleteSynchronously,
+            "a family that does park the player must not be excused from observation");
+    }
+
+    // The registry matches on the concrete type NAME, so a stub with the game's class name
+    // exercises the same lookup the plugin performs against Assembly-CSharp.
+#pragma warning disable SA1300, IDE1006
+    private sealed class Interaction_Refinery { }
+    private sealed class Interaction_Cook { }
+    private sealed class Interaction_SiloSeeder { }
+    private sealed class Interaction_BackToWork { }
+    private sealed class Interaction_JobBoard { }
+    private sealed class Interaction_FoodStorage { }
+#pragma warning restore SA1300, IDE1006
+
+    private static void MenuFamiliesResolveToTheirCorrectedAdapters()
+    {
+        CoopRoutineRegistry registry = new();
+
+        Assert(
+            registry.Resolve(typeof(Interaction_FoodStorage))?.AdapterId == "container",
+            "food storage is an exclusive reservation on the object");
+        Assert(
+            registry.Resolve(typeof(Interaction_Refinery))?.AdapterId == "station",
+            "the refinery still opens a station menu");
+        Assert(
+            registry.Resolve(typeof(Interaction_Cook))?.AdapterId == "station-direct",
+            "Interaction_Cook opens no menu and must not be a station-menu family");
+        Assert(
+            registry.Resolve(typeof(Interaction_SiloSeeder))?.AdapterId == "item-selector",
+            "the seed silo shows the per-player item selector");
+        Assert(
+            registry.Resolve(typeof(Interaction_BackToWork))?.AdapterId == "recall-to-work",
+            "BackToWork opens nothing and must not hold the assignment surface");
+        Assert(
+            registry.Resolve(typeof(Interaction_JobBoard))?.AdapterId == "job-assignment",
+            "the job board still opens the assignment surface");
+    }
+
+    private static void MenulessStationsDoNotHoldTheStationSurface()
+    {
+        DirectStationRoutineAdapter direct = new();
+        ContainerRoutineAdapter container = new();
+
+        Assert(
+            direct.GlobalSurface == CoopGlobalSurface.None,
+            "a station that opens no menu must not serialize the other player");
+        Assert(
+            direct.ReservationPolicy == CoopReservationPolicy.EntryOnly,
+            "with no menu there is nothing durable to wait for");
+        Assert(
+            container.GlobalSurface == CoopGlobalSurface.None,
+            "chests and food storage open no menu in this build");
+        Assert(
+            new StationRoutineAdapter().GlobalSurface == CoopGlobalSurface.StationMenu,
+            "families that do open a menu must still hold the surface");
+    }
+
+    private static void ItemSelectorFamilyUsesCallbackPolicy()
+    {
+        ItemSelectorRoutineAdapter selector = new();
+
+        Assert(
+            selector.ReservationPolicy == CoopReservationPolicy.UntilCallback,
+            "the item selector has a real terminal callback, so it uses it");
+        Assert(
+            selector.GlobalSurface == CoopGlobalSurface.None,
+            "the overlay carries its own playerFarming and is per player, not global");
+
+        string source = ReadSource("Coop", "CoopBaseWorkFeature.cs");
+        Assert(
+            source.Contains("ItemSelectorHideCompleted"),
+            "UntilCallback must have a publisher patch, not just an enum value");
+        Assert(
+            source.Contains("!active._callbackPublisherBound"),
+            "without the publisher the policy must degrade, not wait on the timeout");
+    }
+
+    private static CoopRoutineExecution NewExecution(
+        ICoopRoutineAdapter adapter,
+        CoopReservationPolicy policy,
+        string? initialState)
+    {
+        return new CoopRoutineExecution(
+            executionId: 1,
+            adapter: adapter,
+            interaction: new object(),
+            targetId: 7,
+            owner: new object(),
+            slot: CoopPlayerSlot.Player1,
+            reservationKind: CoopReservationKind.Maintenance,
+            reservationPolicy: policy,
+            globalSurface: CoopGlobalSurface.None,
+            initialPlayerState: initialState,
+            createdAt: 0.0f);
+    }
+
+    // Until the action state has actually been seen there is nothing to compare against, so the
+    // execution must not report itself finished on its very first tick.
+    private static void StateExitNeedsAnObservedActionState()
+    {
+        CleaningRoutineAdapter adapter = new();
+        CoopRoutineExecution execution =
+            NewExecution(adapter, CoopReservationPolicy.UntilStateExit, "Idle");
+
+        Assert(
+            !execution.ActionStateObserved,
+            "the action state is unknown until a tick observes it");
+        Assert(
+            !adapter.IsCompleted(execution),
+            "an unobserved action state must never count as an exit");
+
+        execution.ActionPlayerState = "CustomAnimation";
+        execution.ActionStateObserved = true;
+        Assert(
+            adapter.IsCompleted(execution),
+            "once the observed state is gone the action is over");
+    }
+
+    private static void CallbackPolicyEndsOnCallbackOrOnLostMenu()
+    {
+        ItemSelectorRoutineAdapter adapter = new();
+        CoopRoutineExecution execution =
+            NewExecution(adapter, CoopReservationPolicy.UntilCallback, null);
+
+        Assert(!adapter.IsCompleted(execution), "no callback yet, so nothing has ended");
+
+        execution.CallbackFired = true;
+        Assert(adapter.IsCompleted(execution), "the callback is the intended end signal");
+
+        CoopRoutineExecution cancelled =
+            NewExecution(adapter, CoopReservationPolicy.UntilCallback, null);
+        cancelled.CallbackFired = true;
+        cancelled.CallbackWasCancellation = true;
+        Assert(
+            adapter.IsCompleted(cancelled) && cancelled.CallbackWasCancellation,
+            "a cancellation ends the execution and is reported as one");
+    }
+
+    private static void MenuClosePolicyNeedsABoundMenu()
+    {
+        StationRoutineAdapter adapter = new();
+        CoopRoutineExecution execution =
+            NewExecution(adapter, CoopReservationPolicy.UntilMenuClose, null);
+
+        Assert(
+            !adapter.IsCompleted(execution),
+            "with no menu bound the policy must keep waiting, not conclude");
+
+        execution.Menu = new object();
+        Assert(
+            !adapter.IsCompleted(execution),
+            "a bound, live menu means the action is still running");
+    }
+
+    private static void ExecutionCarriesPreStockStateAndSnapshot()
+    {
+        CoopRoutineExecution execution =
+            NewExecution(new CleaningRoutineAdapter(), CoopReservationPolicy.UntilStateExit, "Idle");
+
+        Assert(
+            execution.InitialPlayerState == "Idle",
+            "the execution must carry the state captured before the stock body ran");
+
+        execution.EntryStartedAt = 12.5f;
+        Assert(
+            execution.EntryStartedAt < execution.CreatedAt ||
+                Math.Abs(execution.EntryStartedAt - 12.5f) < 0.001f,
+            "the observation window is measured from the entry, not from registration");
+
+        List<int> snapshot = new() { 11, 22 };
+        execution.MenuSnapshot = snapshot;
+        Assert(
+            execution.MenuSnapshot!.Contains(11),
+            "the execution must carry the pre-stock menu snapshot for delta resolution");
+
+        string source = ReadSource("Coop", "CoopBaseWorkFeature.cs");
+        Assert(
+            source.Contains("CoopPlayerContracts.ReadCurrentStateName(owner)") &&
+                source.Contains("preInteractionState"),
+            "the pre-interaction state must be read in the prefix");
+    }
+
+    // ---- 0.19.0: ownership, surfaces and the transition boundary --------------------------------
+
+    private static void GlobalSurfaceTickBelongsToTheRuntimeContext()
+    {
+        string context = ReadSource("Coop", "BaseFreedomRuntimeContext.cs");
+        string work = ReadSource("Coop", "CoopBaseWorkFeature.cs");
+
+        Assert(
+            context.Contains("GlobalSurfaces.Tick()"),
+            "the runtime context must tick the surface coordinator");
+        Assert(
+            !work.Contains("_surfaces.Tick();"),
+            "the work feature must not own the surface tick, or building breaks when it is off");
+    }
+
+    private static void MenuResolutionUsesSnapshotDeltaNotRecency()
+    {
+        string source = ReadSource("Coop", "CoopMenuContracts.cs");
+
+        Assert(
+            source.Contains("FindNewMenuFor") && source.Contains("CaptureSnapshot"),
+            "menu resolution must be a delta against a pre-stock snapshot");
+        Assert(
+            !source.Contains("FindActiveMenuFor"),
+            "the recency-based lookup must be gone");
+        Assert(
+            source.Contains("UIRefineryMenuController") &&
+                source.Contains("UIItemSelectorOverlayController") &&
+                source.Contains("UIJobBoardMenuController"),
+            "surfaces must name concrete controllers, not only fragments");
+        Assert(
+            source.Contains("OwnerMatches"),
+            "a menu that names its own player must only bind to that player");
+    }
+
+    private static void OwnershipPublicationsAreDurableNotPerCall()
+    {
+        string source = ReadSource("Coop", "CoopOwnershipIndicatorFeature.cs");
+
+        Assert(
+            source.Contains("PublishUiOwnership") && source.Contains("PublishWorldOwnership"),
+            "UI and world ownership must be separate APIs; world targets have no RectTransform");
+        Assert(
+            !source.Contains("internal void MarkOwnership"),
+            "the single per-call marking method must be gone");
+        Assert(
+            source.Contains("ApplyPublications"),
+            "publications must be re-applied every pass so the sweep cannot hide a live one");
+        Assert(
+            source.Contains("RemovePublication") && source.Contains("ShowBusyHint"),
+            "a module must be able to end its publication, and a busy hint must expire on its own");
+    }
+
+    private static void TransitionZeroesExecutionsInsideTheBoundary()
+    {
+        string work = ReadSource("Coop", "CoopBaseWorkFeature.cs");
+
+        Assert(
+            work.Contains("EXECUTIONS_CLEARED"),
+            "the transition must close executions, not wait for the next tick to notice");
+        Assert(
+            work.Contains("_menuOwners.Clear();"),
+            "menu ownership names outgoing-scene objects and must not cross the boundary");
+        Assert(
+            work.Contains("CoopMenuContracts.ReleaseForSceneTransition();"),
+            "the per-scene canvas cache must be dropped at the boundary");
+    }
+
+    private static string ReadSource(params string[] parts)
+    {
+        string path = System.IO.Path.Combine(RepositoryRoot(), "src", "COTLMP.BaseFreedom");
+        for (int index = 0; index < parts.Length; index++)
+        {
+            path = System.IO.Path.Combine(path, parts[index]);
+        }
+
+        return System.IO.File.ReadAllText(path);
     }
 
     private static string RepositoryRoot()

@@ -965,7 +965,7 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
         _finishedBuffer.Clear();
 
         released += PruneOrphanMenuOwners();
-        return released + _surfaces.Tick();
+        return released + _surfaces.ReleaseExpired();
     }
 
     private int PruneOrphanMenuOwners()

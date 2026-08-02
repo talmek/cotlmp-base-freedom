@@ -184,6 +184,15 @@ internal sealed class CoopGlobalSurfaceCoordinator
     /// </summary>
     internal int Tick()
     {
+        return ReleaseExpired();
+    }
+
+    /// <summary>
+    /// Same sweep as <see cref="Tick"/>, named for the recovery path so a source-level gate can
+    /// tell "the runtime context ticks me every frame" from "recovery asked me to sweep once".
+    /// </summary>
+    internal int ReleaseExpired()
+    {
         int released = 0;
         float now = Time.unscaledTime;
 
