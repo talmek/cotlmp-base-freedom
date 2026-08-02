@@ -45,6 +45,7 @@ internal static class CoopInteractionContracts
     private static FieldInfo? _interactorOwnerField;
     private static FieldInfo? _interactionFrameField;
     private static PropertyInfo? _interactionLabelProperty;
+    private static PropertyInfo? _canMultiplePlayersProperty;
     private static FieldInfo? _switchMainPlayerField;
     private static MethodInfo? _interactMethod;
     private static MethodInfo? _getComponentMethod;
@@ -91,6 +92,8 @@ internal static class CoopInteractionContracts
                 _interactionType.GetField("SwitchMainPlayerOnInteract", InstanceFlags);
 
             _interactionLabelProperty = _interactionType.GetProperty("Label", InstanceFlags);
+            _canMultiplePlayersProperty =
+                _interactionType.GetProperty("CanMultiplePlayersInteract", InstanceFlags);
 
             foreach (MethodInfo method in _interactorType.GetMethods(InstanceFlags))
             {
@@ -230,6 +233,30 @@ internal static class CoopInteractionContracts
         try
         {
             return _switchMainPlayerField.GetValue(interaction) is true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// The game's own answer to whether several players may use this object at once.
+    /// <c>Interaction.CanMultiplePlayersInteract</c> is virtual and defaults to false, so an
+    /// unrecognised type is treated as exclusive rather than concurrent.
+    /// </summary>
+    internal static bool ReadCanMultiplePlayersInteract(object? interaction)
+    {
+        EnsureResolved();
+
+        if (interaction == null || _canMultiplePlayersProperty == null)
+        {
+            return false;
+        }
+
+        try
+        {
+            return _canMultiplePlayersProperty.GetValue(interaction) is true;
         }
         catch
         {
