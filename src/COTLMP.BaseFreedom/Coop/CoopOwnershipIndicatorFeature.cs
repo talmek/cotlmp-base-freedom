@@ -36,6 +36,13 @@ internal sealed class CoopOwnershipIndicatorFeature : ICoopFeature
     private readonly List<int> _staleBuffer = new(8);
     private readonly HashSet<int> _seenThisPass = new();
     private readonly Dictionary<int, OwnershipPublication> _publications = new(8);
+
+    /// <summary>
+    /// Temporary "in use by" layer, kept apart from the durable one. Sharing a slot meant a hint
+    /// replaced the real owner and erased it when the hint expired.
+    /// </summary>
+    private readonly Dictionary<int, OwnershipPublication> _busyHints = new(4);
+    private readonly List<int> _hintBuffer = new(4);
     private readonly Dictionary<int, WorldMarker> _worldMarkers = new(4);
 
     private Canvas? _worldCanvas;
@@ -91,6 +98,8 @@ internal sealed class CoopOwnershipIndicatorFeature : ICoopFeature
         _badges.Clear();
         DestroyWorldSurface();
         _publications.Clear();
+        _busyHints.Clear();
+        _hintBuffer.Clear();
         _selectorBuffer.Clear();
         _staleBuffer.Clear();
         _seenThisPass.Clear();
@@ -111,6 +120,8 @@ internal sealed class CoopOwnershipIndicatorFeature : ICoopFeature
         // Publications name objects from the outgoing scene, so none of them may survive; a module
         // that is still alive after the boundary republishes on its next action.
         _publications.Clear();
+        _busyHints.Clear();
+        _hintBuffer.Clear();
         DestroyWorldSurface();
     }
 
@@ -236,18 +247,21 @@ internal sealed class CoopOwnershipIndicatorFeature : ICoopFeature
 
         _publications.Remove(targetId);
 
-        if (_badges.TryGetValue(targetId, out BadgeInstance badge))
+        // A busy hint on the same target is a separate, temporary layer and outlives this call.
+        if (_busyHints.ContainsKey(targetId))
         {
-            if (badge.Root != null && badge.Root.activeSelf)
-            {
-                badge.Root.SetActive(false);
-            }
+            return;
         }
+
+        HideVisualsFor(targetId);
     }
 
     /// <summary>
-    /// Temporary "in use by P1/P2" hint on a target another player just tried to take. It expires
-    /// on its own, unlike an ownership publication, which lasts as long as the action does.
+    /// Temporary "in use by P1/P2" hint on a target another player just tried to take.
+    ///
+    /// This is a layer on top of any durable publication, never a replacement: storing both in one
+    /// slot meant the hint overwrote the real owner and its expiry then erased the badge of an
+    /// action that was still running.
     /// </summary>
     internal void ShowBusyHint(object? target, CoopPlayerSlot holder, string kind)
     {
@@ -262,7 +276,7 @@ internal sealed class CoopOwnershipIndicatorFeature : ICoopFeature
             return;
         }
 
-        _publications[targetId] = new OwnershipPublication(
+        _busyHints[targetId] = new OwnershipPublication(
             target!,
             holder,
             kind,
@@ -270,6 +284,39 @@ internal sealed class CoopOwnershipIndicatorFeature : ICoopFeature
             OwnershipMode.World,
             FollowerSceneGeneration.Current,
             Time.unscaledTime + BusyHintSeconds);
+    }
+
+    /// <summary>Drops a busy hint early, leaving any durable publication in place.</summary>
+    internal void ClearBusyHint(object? target)
+    {
+        int targetId = UnityLiveness.GetObjectId(target);
+        if (targetId == 0 || !_busyHints.Remove(targetId))
+        {
+            return;
+        }
+
+        if (!_publications.ContainsKey(targetId))
+        {
+            HideVisualsFor(targetId);
+        }
+    }
+
+    /// <summary>Hides whatever is drawn for a target without destroying the pooled badge.</summary>
+    private void HideVisualsFor(int targetId)
+    {
+        if (_badges.TryGetValue(targetId, out BadgeInstance badge) &&
+            badge.Root != null &&
+            badge.Root.activeSelf)
+        {
+            badge.Root.SetActive(false);
+        }
+
+        if (_worldMarkers.TryGetValue(targetId, out WorldMarker marker) &&
+            marker.Root != null &&
+            marker.Root.activeSelf)
+        {
+            marker.Root.SetActive(false);
+        }
     }
 
     private void Publish(
@@ -307,20 +354,23 @@ internal sealed class CoopOwnershipIndicatorFeature : ICoopFeature
     /// </summary>
     private void ApplyPublications(float now)
     {
-        if (_publications.Count == 0)
+        ExpireBusyHints(now);
+
+        if (_publications.Count == 0 && _busyHints.Count == 0)
         {
             return;
         }
 
         _staleBuffer.Clear();
 
+        // Durable layer first. A target that also has a live hint is skipped here and drawn by the
+        // hint pass below, so the two never fight over the same badge or marker in one frame.
         foreach (KeyValuePair<int, OwnershipPublication> pair in _publications)
         {
             OwnershipPublication publication = pair.Value;
 
             if (!FollowerSceneGeneration.IsCurrent(publication.Generation) ||
-                !UnityLiveness.IsAlive(publication.Target) ||
-                (publication.ExpiresAt > 0.0f && now >= publication.ExpiresAt))
+                !UnityLiveness.IsAlive(publication.Target))
             {
                 _staleBuffer.Add(pair.Key);
                 continue;
@@ -328,14 +378,12 @@ internal sealed class CoopOwnershipIndicatorFeature : ICoopFeature
 
             _seenThisPass.Add(pair.Key);
 
-            if (publication.Mode == OwnershipMode.Ui)
+            if (_busyHints.ContainsKey(pair.Key))
             {
-                ApplyBadge(publication.Target, publication.Slot, publication.Kind);
+                continue;
             }
-            else
-            {
-                ApplyWorldMarker(publication);
-            }
+
+            Draw(publication);
         }
 
         for (int index = 0; index < _staleBuffer.Count; index++)
@@ -343,15 +391,68 @@ internal sealed class CoopOwnershipIndicatorFeature : ICoopFeature
             int key = _staleBuffer[index];
             _publications.Remove(key);
 
-            if (_badges.TryGetValue(key, out BadgeInstance badge) &&
-                badge.Root != null &&
-                badge.Root.activeSelf)
+            if (!_busyHints.ContainsKey(key))
             {
-                badge.Root.SetActive(false);
+                HideVisualsFor(key);
             }
         }
 
         _staleBuffer.Clear();
+
+        // Hint layer: takes visual precedence for its two seconds. When it expires the durable
+        // publication is drawn again on the next pass, using the same pooled visual.
+        foreach (KeyValuePair<int, OwnershipPublication> pair in _busyHints)
+        {
+            _seenThisPass.Add(pair.Key);
+            Draw(pair.Value);
+        }
+    }
+
+    private void Draw(OwnershipPublication publication)
+    {
+        if (publication.Mode == OwnershipMode.Ui)
+        {
+            ApplyBadge(publication.Target, publication.Slot, publication.Kind);
+        }
+        else
+        {
+            ApplyWorldMarker(publication);
+        }
+    }
+
+    private void ExpireBusyHints(float now)
+    {
+        if (_busyHints.Count == 0)
+        {
+            return;
+        }
+
+        _hintBuffer.Clear();
+
+        foreach (KeyValuePair<int, OwnershipPublication> pair in _busyHints)
+        {
+            OwnershipPublication hint = pair.Value;
+            if (now >= hint.ExpiresAt ||
+                !FollowerSceneGeneration.IsCurrent(hint.Generation) ||
+                !UnityLiveness.IsAlive(hint.Target))
+            {
+                _hintBuffer.Add(pair.Key);
+            }
+        }
+
+        for (int index = 0; index < _hintBuffer.Count; index++)
+        {
+            int key = _hintBuffer[index];
+            _busyHints.Remove(key);
+
+            // Nothing underneath: hide. Otherwise the durable owner reappears on this same pass.
+            if (!_publications.ContainsKey(key))
+            {
+                HideVisualsFor(key);
+            }
+        }
+
+        _hintBuffer.Clear();
     }
 
     /// <summary>
@@ -418,9 +519,19 @@ internal sealed class CoopOwnershipIndicatorFeature : ICoopFeature
             return;
         }
 
-        if (marker.Rect != null)
+        if (marker.Rect != null && _worldCanvasRect != null)
         {
-            marker.Rect.position = new Vector3(screen.x, screen.y, 0.0f);
+            // Screen point → canvas-local. Writing Rect.position directly ignores any canvas scaler,
+            // so the marker drifted from its target whenever the reference resolution was not the
+            // real one.
+            if (RectTransformUtility.ScreenPointToLocalPointInRectangle(
+                    _worldCanvasRect,
+                    new Vector2(screen.x, screen.y),
+                    null,
+                    out Vector2 local))
+            {
+                marker.Rect.anchoredPosition = ClampToCanvas(local);
+            }
         }
 
         if (!root.activeSelf)
@@ -470,11 +581,15 @@ internal sealed class CoopOwnershipIndicatorFeature : ICoopFeature
             GameObject root = new("BF_OwnerWorldMarker");
             RectTransform rect = root.AddComponent<RectTransform>();
             rect.SetParent(_worldCanvasRect, worldPositionStays: false);
+            // Bottom-left anchors, so anchoredPosition is a plain canvas-local coordinate.
+            AnchorToCorner(rect, new Vector2(0.0f, 0.0f));
+            rect.pivot = new Vector2(0.5f, 0.5f);
             rect.sizeDelta = new Vector2(BadgePixelSize, BadgePixelSize);
 
             GameObject backgroundObject = new("Background");
             RectTransform backgroundRect = backgroundObject.AddComponent<RectTransform>();
             backgroundRect.SetParent(rect, worldPositionStays: false);
+            AnchorToCentre(backgroundRect);
             backgroundRect.sizeDelta = new Vector2(BadgePixelSize, BadgePixelSize);
 
             Image background = backgroundObject.AddComponent<Image>();
@@ -485,6 +600,7 @@ internal sealed class CoopOwnershipIndicatorFeature : ICoopFeature
             GameObject labelObject = new("Label");
             RectTransform labelRect = labelObject.AddComponent<RectTransform>();
             labelRect.SetParent(rect, worldPositionStays: false);
+            AnchorToCentre(labelRect);
             labelRect.sizeDelta = new Vector2(BadgePixelSize * 2.0f, LabelPixelSize * 1.6f);
 
             UiText label = labelObject.AddComponent<UiText>();
@@ -594,9 +710,15 @@ internal sealed class CoopOwnershipIndicatorFeature : ICoopFeature
             GameObject root = new("BF_OwnerBadge");
             RectTransform rootRect = root.AddComponent<RectTransform>();
             rootRect.SetParent(anchor, worldPositionStays: false);
+
+            // Anchors are set explicitly rather than inherited from whatever the RectTransform
+            // defaults happen to be: pinned to the overlay's top-right corner, with the badge's own
+            // pivot there too, so the offset below means the same thing at every resolution.
+            AnchorToCorner(rootRect, new Vector2(1.0f, 1.0f));
             rootRect.sizeDelta = new Vector2(BadgePixelSize, BadgePixelSize);
-            // Top-right of the owning overlay, clear of the stock layout.
-            rootRect.anchoredPosition = new Vector2(BadgePixelSize * 1.6f, BadgePixelSize * 1.6f);
+
+            // Inside the overlay, not past its corner, so the label never lands off-screen.
+            rootRect.anchoredPosition = new Vector2(-BadgePixelSize * 0.25f, -BadgePixelSize * 0.25f);
 
             CanvasGroup group = root.AddComponent<CanvasGroup>();
             group.interactable = false;
@@ -610,6 +732,7 @@ internal sealed class CoopOwnershipIndicatorFeature : ICoopFeature
                 GameObject outlineObject = new("Outline");
                 RectTransform outlineRect = outlineObject.AddComponent<RectTransform>();
                 outlineRect.SetParent(rootRect, worldPositionStays: false);
+                AnchorToCentre(outlineRect);
                 outlineRect.sizeDelta = new Vector2(
                     BadgePixelSize + OutlineThicknessPixels * 2.0f,
                     BadgePixelSize + OutlineThicknessPixels * 2.0f);
@@ -623,6 +746,7 @@ internal sealed class CoopOwnershipIndicatorFeature : ICoopFeature
             GameObject backgroundObject = new("Background");
             RectTransform backgroundRect = backgroundObject.AddComponent<RectTransform>();
             backgroundRect.SetParent(rootRect, worldPositionStays: false);
+            AnchorToCentre(backgroundRect);
             backgroundRect.sizeDelta = new Vector2(BadgePixelSize, BadgePixelSize);
 
             Image background = backgroundObject.AddComponent<Image>();
@@ -637,6 +761,7 @@ internal sealed class CoopOwnershipIndicatorFeature : ICoopFeature
                 GameObject labelObject = new("Label");
                 RectTransform labelRect = labelObject.AddComponent<RectTransform>();
                 labelRect.SetParent(rootRect, worldPositionStays: false);
+                AnchorToCentre(labelRect);
                 labelRect.sizeDelta = new Vector2(BadgePixelSize * 2.0f, LabelPixelSize * 1.6f);
 
                 label = labelObject.AddComponent<UiText>();
@@ -669,6 +794,59 @@ internal sealed class CoopOwnershipIndicatorFeature : ICoopFeature
                 " error=" + BfText.Sanitize(BfText.Unwrap(exception).Message));
             return false;
         }
+    }
+
+    /// <summary>
+    /// Keeps a marker fully inside the canvas.
+    ///
+    /// A target near the edge of the screen would otherwise put the label half — or entirely — off
+    /// the visible area, which reads as the marker having disappeared.
+    /// </summary>
+    private Vector2 ClampToCanvas(Vector2 local)
+    {
+        if (_worldCanvasRect == null)
+        {
+            return local;
+        }
+
+        Rect canvas = _worldCanvasRect.rect;
+
+        // The marker is bottom-left anchored with a centred pivot, so its own half-size is the
+        // margin that keeps the whole badge on screen.
+        float marginX = BadgePixelSize;
+        float marginY = BadgePixelSize;
+
+        float minX = canvas.xMin + marginX;
+        float maxX = canvas.xMax - marginX;
+        float minY = canvas.yMin + marginY;
+        float maxY = canvas.yMax - marginY;
+
+        return new Vector2(
+            maxX <= minX ? local.x : Mathf.Clamp(local.x, minX, maxX),
+            maxY <= minY ? local.y : Mathf.Clamp(local.y, minY, maxY));
+    }
+
+    /// <summary>
+    /// Pins a rect to one corner of its parent, with its pivot on the same corner.
+    ///
+    /// Leaving these at whatever the RectTransform defaults are makes the layout depend on values
+    /// this code never chose, which is why an offset that looked right at one resolution drifted at
+    /// another.
+    /// </summary>
+    private static void AnchorToCorner(RectTransform rect, Vector2 corner)
+    {
+        rect.anchorMin = corner;
+        rect.anchorMax = corner;
+        rect.pivot = corner;
+    }
+
+    /// <summary>Centres a child inside its parent, with no stretching.</summary>
+    private static void AnchorToCentre(RectTransform rect)
+    {
+        rect.anchorMin = new Vector2(0.5f, 0.5f);
+        rect.anchorMax = new Vector2(0.5f, 0.5f);
+        rect.pivot = new Vector2(0.5f, 0.5f);
+        rect.anchoredPosition = Vector2.zero;
     }
 
     private static RectTransform? ResolveAnchor(Component component, out string anchorPath)
@@ -781,7 +959,10 @@ internal sealed class CoopOwnershipIndicatorFeature : ICoopFeature
 
         foreach (KeyValuePair<int, WorldMarker> pair in _worldMarkers)
         {
-            if (!_publications.ContainsKey(pair.Key) || pair.Value.Root == null)
+            // One marker per target, reused across both layers. It only goes away when neither the
+            // durable publication nor a live busy hint names that target any more.
+            if (pair.Value.Root == null ||
+                (!_publications.ContainsKey(pair.Key) && !_busyHints.ContainsKey(pair.Key)))
             {
                 _staleBuffer.Add(pair.Key);
             }
@@ -874,22 +1055,38 @@ internal sealed class CoopOwnershipIndicatorFeature : ICoopFeature
             }
         }
 
-        float now = Time.unscaledTime;
+        // Durable layer: a publication naming a dead or previous-generation target. A durable
+        // publication has no expiry, so time is deliberately not part of this test.
         foreach (KeyValuePair<int, OwnershipPublication> pair in _publications)
         {
             OwnershipPublication publication = pair.Value;
 
             if (!FollowerSceneGeneration.IsCurrent(publication.Generation) ||
-                !UnityLiveness.IsAlive(publication.Target) ||
-                (publication.ExpiresAt > 0.0f && now >= publication.ExpiresAt))
+                !UnityLiveness.IsAlive(publication.Target))
             {
                 orphans++;
             }
         }
 
+        // Hint layer: expired, dead or from a previous generation.
+        float now = Time.unscaledTime;
+        foreach (KeyValuePair<int, OwnershipPublication> pair in _busyHints)
+        {
+            OwnershipPublication hint = pair.Value;
+
+            if (now >= hint.ExpiresAt ||
+                !FollowerSceneGeneration.IsCurrent(hint.Generation) ||
+                !UnityLiveness.IsAlive(hint.Target))
+            {
+                orphans++;
+            }
+        }
+
+        // A marker with neither layer behind it.
         foreach (KeyValuePair<int, WorldMarker> pair in _worldMarkers)
         {
-            if (pair.Value.Root == null || !_publications.ContainsKey(pair.Key))
+            if (pair.Value.Root == null ||
+                (!_publications.ContainsKey(pair.Key) && !_busyHints.ContainsKey(pair.Key)))
             {
                 orphans++;
             }
@@ -904,7 +1101,7 @@ internal sealed class CoopOwnershipIndicatorFeature : ICoopFeature
     /// </summary>
     internal int ReleaseInvalidState()
     {
-        int before = _badges.Count + _publications.Count + _worldMarkers.Count;
+        int before = _badges.Count + _publications.Count + _busyHints.Count + _worldMarkers.Count;
 
         float now = Time.unscaledTime;
         _staleBuffer.Clear();
@@ -914,8 +1111,7 @@ internal sealed class CoopOwnershipIndicatorFeature : ICoopFeature
             OwnershipPublication publication = pair.Value;
 
             if (!FollowerSceneGeneration.IsCurrent(publication.Generation) ||
-                !UnityLiveness.IsAlive(publication.Target) ||
-                (publication.ExpiresAt > 0.0f && now >= publication.ExpiresAt))
+                !UnityLiveness.IsAlive(publication.Target))
             {
                 _staleBuffer.Add(pair.Key);
             }
@@ -928,15 +1124,21 @@ internal sealed class CoopOwnershipIndicatorFeature : ICoopFeature
 
         _staleBuffer.Clear();
 
+        // Hints expire on their own; this only forces the sweep that a stalled tick would have done.
+        ExpireBusyHints(now);
+
         SweepUnseen();
         SweepWorldMarkers();
 
-        return before - (_badges.Count + _publications.Count + _worldMarkers.Count);
+        return before -
+            (_badges.Count + _publications.Count + _busyHints.Count + _worldMarkers.Count);
     }
 
     internal int ActiveBadgeCount => _badges.Count;
 
     internal int ActivePublicationCount => _publications.Count;
+
+    internal int ActiveBusyHintCount => _busyHints.Count;
 
     internal int ActiveWorldMarkerCount => _worldMarkers.Count;
 

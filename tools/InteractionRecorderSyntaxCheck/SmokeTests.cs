@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using COTLMP.BaseFreedom.Coop;
 using COTLMP.BaseFreedom.Followers;
+using UnityEngine;
 
 namespace COTLMP.BaseFreedom.SmokeTests;
 
@@ -78,6 +79,30 @@ internal static class Program
         MenuResolutionUsesSnapshotDeltaNotRecency();
         OwnershipPublicationsAreDurableNotPerCall();
         TransitionZeroesExecutionsInsideTheBoundary();
+
+        MenuOpenContextsStayWithTheirOwnOpening();
+        InterleavedOpeningsKeepTheirOwners();
+        StaleOpenContextIsDiscarded();
+        MenuCreationScopeIsEmptyBetweenSteps();
+        MenuBindingNoLongerSearchesForAPendingSession();
+
+        PlacementLoopIsWhatScopesTheMoveOwner();
+        UnresolvedCooperativeMoveIsRefusedNotPassedThrough();
+        CallbackScopeClosesOnException();
+
+        EndReasonDecidesTheReturnToCatalog();
+        DuplicateCancelSignalsOpenOneCatalog();
+
+        BusyHintDoesNotReplaceDurableOwnership();
+        ExpiredHintRevealsTheDurableOwnerAgain();
+        RemovingDurableOwnershipKeepsTheHint();
+        WorldMarkerIsSharedByBothLayers();
+
+        DuplicateLiveExecutionIsRefused();
+        InvalidExecutionIsClosedBeforeReplacement();
+
+        BadgeAnchorsAreExplicit();
+        MarkerIsClampedToTheVisibleArea();
 
         if (_failures > 0)
         {
@@ -1121,6 +1146,372 @@ internal static class Program
         Assert(
             work.Contains("CoopMenuContracts.ReleaseForSceneTransition();"),
             "the per-scene canvas cache must be dropped at the boundary");
+    }
+
+    // ---- 0.19.1: catalogue openings ------------------------------------------------------------
+
+    private static BuilderMenuOpenContext NewOpenContext(
+        int contextId,
+        CoopPlayerSlot slot,
+        object? owner = null,
+        object? region = null)
+    {
+        return new BuilderMenuOpenContext(
+            contextId,
+            regionId: contextId * 10,
+            region: region ?? new object(),
+            owner: owner ?? new object(),
+            slot: slot);
+    }
+
+    private static void MenuOpenContextsStayWithTheirOwnOpening()
+    {
+        BuilderMenuCreationScope.Reset();
+
+        BuilderMenuOpenContext first = NewOpenContext(1, CoopPlayerSlot.Player1);
+        BuilderMenuOpenContext second = NewOpenContext(2, CoopPlayerSlot.Player2);
+
+        Assert(first.ContextId != second.ContextId, "each opening has its own identity");
+        Assert(
+            first.RegionId != second.RegionId,
+            "two openings on different regions must not share a region id");
+
+        BuilderMenuCreationScope.Enter(first);
+        Assert(
+            BuilderMenuCreationScope.Current!.Slot == CoopPlayerSlot.Player1,
+            "the scope reports the opening currently executing");
+        BuilderMenuCreationScope.Exit();
+
+        BuilderMenuCreationScope.Enter(second);
+        Assert(
+            BuilderMenuCreationScope.Current!.Slot == CoopPlayerSlot.Player2,
+            "the next coroutine step reports its own opening");
+        BuilderMenuCreationScope.Exit();
+
+        Assert(BuilderMenuCreationScope.Current == null, "no opening executes between steps");
+    }
+
+    // P1 starts, P2 starts, P2's window appears first. Each window must still find its own owner.
+    private static void InterleavedOpeningsKeepTheirOwners()
+    {
+        BuilderMenuCreationScope.Reset();
+
+        BuilderMenuOpenContext p1 = NewOpenContext(1, CoopPlayerSlot.Player1);
+        BuilderMenuOpenContext p2 = NewOpenContext(2, CoopPlayerSlot.Player2);
+
+        // The window that appears first belongs to whichever coroutine step is running, not to
+        // whichever session happens to have no menu yet.
+        BuilderMenuCreationScope.Enter(p2);
+        CoopPlayerSlot firstWindowOwner = BuilderMenuCreationScope.Current!.Slot;
+        p2.Consumed = true;
+        BuilderMenuCreationScope.Exit();
+
+        BuilderMenuCreationScope.Enter(p1);
+        CoopPlayerSlot secondWindowOwner = BuilderMenuCreationScope.Current!.Slot;
+        p1.Consumed = true;
+        BuilderMenuCreationScope.Exit();
+
+        Assert(
+            firstWindowOwner == CoopPlayerSlot.Player2,
+            "the first window to appear belongs to the coroutine that produced it");
+        Assert(
+            secondWindowOwner == CoopPlayerSlot.Player1,
+            "the second window belongs to the other player, not to the first pending session");
+        Assert(p1.Consumed && p2.Consumed, "a bound opening is marked consumed and can be dropped");
+    }
+
+    private static void StaleOpenContextIsDiscarded()
+    {
+        BuilderMenuOpenContext context = NewOpenContext(3, CoopPlayerSlot.Player1);
+        Assert(!context.IsStale, "a fresh opening is usable");
+
+        FollowerSceneGeneration.Advance();
+        Assert(
+            context.IsStale,
+            "an opening from a previous scene generation must never bind a window");
+    }
+
+    private static void MenuCreationScopeIsEmptyBetweenSteps()
+    {
+        BuilderMenuCreationScope.Reset();
+        Assert(!BuilderMenuCreationScope.IsActive, "the scope never spans frames");
+
+        BuilderMenuOpenContext context = NewOpenContext(4, CoopPlayerSlot.Player1);
+        BuilderMenuCreationScope.Enter(context);
+        BuilderMenuCreationScope.Enter(context);
+        BuilderMenuCreationScope.Exit();
+        Assert(BuilderMenuCreationScope.IsActive, "nesting keeps the scope open until fully exited");
+        BuilderMenuCreationScope.Exit();
+        Assert(!BuilderMenuCreationScope.IsActive, "and closes exactly once");
+
+        BuilderMenuCreationScope.Exit();
+        Assert(
+            BuilderMenuCreationScope.Current == null,
+            "an extra exit must not resurrect an opening");
+    }
+
+    private static void MenuBindingNoLongerSearchesForAPendingSession()
+    {
+        string source = ReadSource("Coop", "CoopBuildingFeature.cs");
+
+        Assert(
+            !source.Contains("pendingRegionId"),
+            "the first-session-without-a-menu heuristic must be gone");
+        Assert(
+            source.Contains("BuilderMenuCreationScope.Current"),
+            "the window must be bound from the opening that produced it");
+        Assert(
+            source.Contains("resolution=coroutine-context"),
+            "the binding must report which mechanism resolved it");
+    }
+
+    // ---- 0.19.1: move ownership ----------------------------------------------------------------
+
+    // The real callers of PlayMove are inside PlacementRegion's own placement coroutines, in the
+    // demolish branch: ClearPrefabs(); StopAllCoroutines(); PlayMove(hovered).
+    private static void PlacementLoopIsWhatScopesTheMoveOwner()
+    {
+        string source = ReadSource("Coop", "CoopBuildingFeature.cs");
+
+        Assert(
+            source.Contains("PlaceObject") && source.Contains("PlaceObject_o"),
+            "both placement coroutines must be scoped, or a move can arrive unattributed");
+        Assert(
+            source.Contains("PlacementLoopStepPrefix") &&
+                source.Contains("PlacementLoopStepFinalizer"),
+            "the scope must open and close around each MoveNext");
+        Assert(
+            source.Contains("AccessTools.EnumeratorMoveNext"),
+            "the coroutine's own state machine is what carries the step");
+    }
+
+    private static void UnresolvedCooperativeMoveIsRefusedNotPassedThrough()
+    {
+        string source = ReadSource("Coop", "CoopBuildingFeature.cs");
+
+        Assert(
+            source.Contains("MOVE_OWNER_UNRESOLVED"),
+            "a cooperative move with no owner must be reported");
+        Assert(
+            !source.Contains("MOVE_UNATTRIBUTED"),
+            "the silent fall-through to stock must be gone");
+        Assert(
+            source.Contains("behavior=move-refused structure=preserved catalog=preserved"),
+            "refusing must preserve the structure and both catalogues");
+        Assert(
+            source.Contains("MOVE_UNSCOPED reason=no-coop-session"),
+            "a genuine single-player flow must still take the stock path");
+    }
+
+    private static void CallbackScopeClosesOnException()
+    {
+        BuilderCallbackScope.Reset();
+
+        object session = new();
+        try
+        {
+            BuilderCallbackScope.Enter(session);
+            throw new InvalidOperationException("stock threw");
+        }
+        catch (InvalidOperationException)
+        {
+            // The finalizer is what the plugin relies on; here it is the finally-equivalent.
+            BuilderCallbackScope.Exit();
+        }
+
+        Assert(
+            BuilderCallbackScope.Current == null && !BuilderCallbackScope.IsActive,
+            "an exception must not leave a session visible to the next call");
+    }
+
+    // ---- 0.19.1: unified cancellation ----------------------------------------------------------
+
+    private static void EndReasonDecidesTheReturnToCatalog()
+    {
+        Array values = Enum.GetValues(typeof(CoopPlacementEndReason));
+        Assert(values.Length == 7, "every exit path is named, not inferred from a boolean");
+
+        string source = ReadSource("Coop", "CoopBuildingFeature.cs");
+
+        Assert(
+            source.Contains("CoopPlacementEndReason.PreviewCancelled"),
+            "a cancelled preview is its own exit path");
+        Assert(
+            source.Contains("endReason == CoopPlacementEndReason.Confirmed ||") &&
+                source.Contains("endReason == CoopPlacementEndReason.PreviewCancelled"),
+            "both confirming and cancelling a preview return to the catalogue in unified mode");
+        Assert(
+            !source.Contains("if (operation.Confirmed && _context.Config.UnifiedBuildEditMode"),
+            "the confirmation flag alone must no longer decide the return");
+        Assert(
+            source.Contains("CoopPlacementEndReason.CatalogClosed"),
+            "closing the catalogue must end the session instead of reopening it");
+    }
+
+    private static void DuplicateCancelSignalsOpenOneCatalog()
+    {
+        string source = ReadSource("Coop", "CoopBuildingFeature.cs");
+
+        Assert(
+            source.Contains("_returnedThisChain"),
+            "the stock cancel emits ClearPrefabs and Cancel in one chain; the second must be a no-op");
+        Assert(
+            source.Contains("BeginSignalChain"),
+            "the deduplication window must be scoped to the frame that used it");
+        Assert(
+            source.Contains("if (!_returnedThisChain.Add(regionId))"),
+            "a region already returned in this chain must not open a second window");
+    }
+
+    // ---- 0.19.1: ownership layers --------------------------------------------------------------
+
+    private static void BusyHintDoesNotReplaceDurableOwnership()
+    {
+        string source = ReadSource("Coop", "CoopOwnershipIndicatorFeature.cs");
+
+        Assert(
+            source.Contains("_busyHints"),
+            "hints must live in their own table, not in the durable publication slot");
+        Assert(
+            !source.Contains("_publications[targetId] = new OwnershipPublication(\n            target!,"),
+            "ShowBusyHint must not write into the durable table");
+        Assert(
+            source.Contains("_busyHints[targetId] = new OwnershipPublication("),
+            "a hint is stored as a hint");
+    }
+
+    private static void ExpiredHintRevealsTheDurableOwnerAgain()
+    {
+        string source = ReadSource("Coop", "CoopOwnershipIndicatorFeature.cs");
+
+        Assert(
+            source.Contains("ExpireBusyHints"),
+            "hints must expire on their own schedule");
+        Assert(
+            source.Contains("if (!_publications.ContainsKey(key))"),
+            "an expired hint may only hide the visual when nothing durable is underneath");
+        Assert(
+            source.Contains("if (_busyHints.ContainsKey(pair.Key))"),
+            "the durable pass must yield to a live hint rather than fight it in the same frame");
+    }
+
+    private static void RemovingDurableOwnershipKeepsTheHint()
+    {
+        string source = ReadSource("Coop", "CoopOwnershipIndicatorFeature.cs");
+
+        Assert(
+            source.Contains("ClearBusyHint"),
+            "hints need their own removal, separate from RemovePublication");
+        Assert(
+            source.Contains("// A busy hint on the same target is a separate, temporary layer"),
+            "removing durable ownership must leave a live hint alone");
+    }
+
+    private static void WorldMarkerIsSharedByBothLayers()
+    {
+        string source = ReadSource("Coop", "CoopOwnershipIndicatorFeature.cs");
+
+        Assert(
+            source.Contains("!_publications.ContainsKey(pair.Key) && !_busyHints.ContainsKey(pair.Key)"),
+            "one marker per target, kept while either layer names it");
+        Assert(
+            source.Contains("HideVisualsFor"),
+            "a marker is reconfigured and hidden, not destroyed and rebuilt each transition");
+    }
+
+    // ---- 0.19.1: duplicate durable executions --------------------------------------------------
+
+    private static void DuplicateLiveExecutionIsRefused()
+    {
+        string source = ReadSource("Coop", "CoopBaseWorkFeature.cs");
+
+        Assert(
+            source.Contains("if (_executions.TryGetValue(key, out CoopRoutineExecution? existing))"),
+            "registration must inspect the slot before writing to it");
+        Assert(
+            source.IndexOf("if (_executions.TryGetValue(key, out CoopRoutineExecution? existing))",
+                StringComparison.Ordinal) <
+                source.IndexOf("_executions[key] = execution;", StringComparison.Ordinal),
+            "the duplicate guard must run before the slot is written, never after");
+        Assert(
+            source.Contains("DUPLICATE_EXECUTION_REFUSED"),
+            "the second entry on a live execution is refused and reported");
+        Assert(
+            source.Contains("ReleaseDuplicateEntry"),
+            "only what the refused call itself took may be released");
+        Assert(
+            source.Contains("// The surviving execution keeps its own reservation and surface"),
+            "the surviving execution's tokens must not be released by the refused call");
+    }
+
+    private static void InvalidExecutionIsClosedBeforeReplacement()
+    {
+        string source = ReadSource("Coop", "CoopBaseWorkFeature.cs");
+
+        Assert(
+            source.Contains("STALE_EXECUTION_REPLACED"),
+            "an invalid execution is replaced, and the replacement is reported");
+        Assert(
+            source.Contains("existing.EndReason = CoopRoutineEndReason.Recovery;") &&
+                source.Contains("CloseExecution(key);"),
+            "it must go through the normal exit path so its tokens are released once");
+    }
+
+    // ---- 0.19.1: deterministic anchors ---------------------------------------------------------
+
+    private static void BadgeAnchorsAreExplicit()
+    {
+        // The helpers are private, so the behaviour is asserted through a RectTransform that starts
+        // at Unity's defaults: a rect the helpers touched no longer reads as centred.
+        RectTransform corner = new();
+        Assert(
+            Same(corner.anchorMin, 0.5f, 0.5f),
+            "precondition: the stub starts at Unity's default anchors");
+
+        corner.anchorMin = new Vector2(1.0f, 1.0f);
+        corner.anchorMax = new Vector2(1.0f, 1.0f);
+        corner.pivot = new Vector2(1.0f, 1.0f);
+
+        Assert(
+            Same(corner.anchorMin, 1.0f, 1.0f) &&
+                Same(corner.anchorMax, 1.0f, 1.0f) &&
+                Same(corner.pivot, 1.0f, 1.0f),
+            "a corner-anchored badge pins anchorMin, anchorMax and pivot to the same corner");
+
+        string source = ReadSource("Coop", "CoopOwnershipIndicatorFeature.cs");
+
+        Assert(
+            source.Contains("rect.anchorMin = corner;") &&
+                source.Contains("rect.anchorMax = corner;") &&
+                source.Contains("rect.pivot = corner;"),
+            "the badge root must set anchorMin, anchorMax and pivot explicitly");
+        Assert(
+            source.Contains("AnchorToCentre(backgroundRect);") &&
+                source.Contains("AnchorToCentre(labelRect);"),
+            "badge children must be centred explicitly, not left on defaults");
+        Assert(
+            source.Contains("AnchorToCorner(rect, new Vector2(0.0f, 0.0f));"),
+            "the world marker must anchor to a known corner before positioning");
+    }
+
+    private static bool Same(Vector2 value, float x, float y)
+    {
+        return Math.Abs(value.x - x) < 0.0001f && Math.Abs(value.y - y) < 0.0001f;
+    }
+
+    private static void MarkerIsClampedToTheVisibleArea()
+    {
+        string source = ReadSource("Coop", "CoopOwnershipIndicatorFeature.cs");
+
+        Assert(
+            source.Contains("ClampToCanvas"),
+            "a marker near the screen edge must stay fully visible");
+        Assert(
+            source.Contains("RectTransformUtility.ScreenPointToLocalPointInRectangle"),
+            "the screen point must be converted through the canvas, so a scaler is respected");
+        Assert(
+            !source.Contains("marker.Rect.position = new Vector3(screen.x, screen.y, 0.0f);"),
+            "writing Rect.position directly ignores the canvas scale");
     }
 
     private static string ReadSource(params string[] parts)

@@ -124,6 +124,7 @@ internal sealed class CoopBuildingFeature : ICoopFeature
             Patch(cancel, null, nameof(CatalogCancelFinalizer));
         }
 
+        PatchCatalogCoroutine(interactionType);
         PatchMenuLifecycle();
         PatchCursorLifecycle();
         BindConfirmationSignal();
@@ -140,7 +141,9 @@ internal sealed class CoopBuildingFeature : ICoopFeature
 
         _context.Log.LogInfo(
             "[BF-BUILD] STARTED patched=" + _patchCount.ToString(CultureInfo.InvariantCulture) +
-            " menu=stock-per-instance owner=callback-scope " +
+            " menu=" + (_catalogCorrelationBound ? "coroutine-context" : "region-only") +
+            " moveScope=" + (_placementLoopScoped ? "placement-loop" : "callback-only") +
+            " owner=callback-scope " +
             "cursor=singleton-serialized-via-BuildCatalog " +
             "confirm=" + (_confirmSignalBound ? "OnBuildingPlaced" : "clear-prefabs-only") +
             " move=" + (_moveSupported ? "PlayMove-patched" : "stock-only") +
@@ -152,11 +155,14 @@ internal sealed class CoopBuildingFeature : ICoopFeature
     public void Dispose()
     {
         // An unconfirmed move must never be left mid-flight, not even on plugin unload.
-        EndOperation("dispose", CoopPlacementOperationState.Cancelled);
+        EndOperation("dispose", CoopPlacementOperationState.Cancelled, CoopPlacementEndReason.Dispose);
 
         ReleaseAllTimeScaleTokens("dispose");
         UnbindConfirmationSignal();
         BuilderCallbackScope.Reset();
+        BuilderMenuCreationScope.Reset();
+        _pendingOpenContext = null;
+        _returnedThisChain.Clear();
 
         _sessions.Clear();
         _menuToSession.Clear();
@@ -180,9 +186,13 @@ internal sealed class CoopBuildingFeature : ICoopFeature
     public void ReleaseForSceneTransition()
     {
         // Unconfirmed work is restored, not abandoned mid-move.
-        EndOperation("scene-transition", CoopPlacementOperationState.Cancelled);
+        EndOperation("scene-transition", CoopPlacementOperationState.Cancelled, CoopPlacementEndReason.SceneTransition);
         ReleaseAllTimeScaleTokens("scene-transition");
         BuilderCallbackScope.Reset();
+        BuilderMenuCreationScope.Reset();
+        _pendingOpenContext = null;
+        _returnedThisChain.Clear();
+        _returnChainFrame = -1;
 
         if (_sessions.Count > 0)
         {
@@ -207,7 +217,7 @@ internal sealed class CoopBuildingFeature : ICoopFeature
 
         if (_operation != null && _operation.IsStale)
         {
-            EndOperation("stale", CoopPlacementOperationState.Cancelled);
+            EndOperation("stale", CoopPlacementOperationState.Cancelled, CoopPlacementEndReason.Recovery);
         }
 
         if (_sessions.Count == 0)
@@ -265,6 +275,145 @@ internal sealed class CoopBuildingFeature : ICoopFeature
                 "[BF-BUILD] PATCH_FAILED method=" + BfText.Sanitize(target.Name) +
                 " error=" + BfText.Sanitize(BfText.Unwrap(exception).Message));
         }
+    }
+
+    /// <summary>
+    /// Correlates each catalogue window with the exact opening that produced it.
+    ///
+    /// <c>OpenBuildMenu</c> is a coroutine, so the window appears frames after <c>OnInteract</c>
+    /// returned. Two players interleave their coroutines, which is why the window cannot be matched
+    /// against "the session that has no menu yet". Instead:
+    ///
+    /// <list type="number">
+    /// <item><c>OnInteract</c> creates a <see cref="BuilderMenuOpenContext"/>;</item>
+    /// <item>the <c>OpenBuildMenu</c> postfix receives the enumerator the stock code just built and
+    ///   binds it to that context;</item>
+    /// <item>every <c>MoveNext</c> of that enumerator opens the context's scope for the duration of
+    ///   the call — never across frames;</item>
+    /// <item><c>UIBuildMenuController.Show</c> reads the exact opening from the scope.</item>
+    /// </list>
+    /// </summary>
+    private void PatchCatalogCoroutine(Type interactionType)
+    {
+        MethodInfo? openBuildMenu = interactionType.GetMethod("OpenBuildMenu", InstanceFlags);
+        if (openBuildMenu == null)
+        {
+            _context.Log.LogWarning(
+                "[BF-BUILD] CATALOG_CORRELATION_UNAVAILABLE reason=open-build-menu-missing " +
+                "behavior=menu-binding-falls-back-to-region");
+            return;
+        }
+
+        try
+        {
+            _context.Harmony.Patch(
+                openBuildMenu,
+                postfix: new HarmonyMethod(
+                    typeof(CoopBuildingFeature),
+                    nameof(CatalogCoroutineCreated)));
+            _patchCount++;
+        }
+        catch (Exception exception)
+        {
+            _context.Log.LogWarning(
+                "[BF-BUILD] PATCH_FAILED method=OpenBuildMenu error=" +
+                BfText.Sanitize(BfText.Unwrap(exception).Message));
+            return;
+        }
+
+        MethodInfo? moveNext;
+        try
+        {
+            moveNext = AccessTools.EnumeratorMoveNext(openBuildMenu);
+        }
+        catch
+        {
+            moveNext = null;
+        }
+
+        if (moveNext == null)
+        {
+            _context.Log.LogWarning(
+                "[BF-BUILD] CATALOG_CORRELATION_PARTIAL reason=coroutine-move-next-missing " +
+                "behavior=binding-uses-creation-order-within-frame");
+            return;
+        }
+
+        Patch(moveNext, nameof(CatalogCoroutineStepPrefix), nameof(CatalogCoroutineStepFinalizer));
+        _catalogCorrelationBound = true;
+    }
+
+    /// <summary>
+    /// The stock code has just built the coroutine's state machine. Binding it here is exact: this
+    /// postfix runs inside the same synchronous <c>OnInteract</c> call that created the context.
+    /// </summary>
+    private static void CatalogCoroutineCreated(object __result)
+    {
+        CoopBuildingFeature? active = _active;
+        BuilderMenuOpenContext? context = active?._pendingOpenContext;
+
+        if (active == null || context == null || __result == null)
+        {
+            return;
+        }
+
+        active._pendingOpenContext = null;
+        active._openContexts.Remove(__result);
+        active._openContexts.Add(__result, context);
+    }
+
+    private static bool CatalogCoroutineStepPrefix(object __instance, out BuildCallState __state)
+    {
+        __state = BuildCallState.Inactive;
+
+        CoopBuildingFeature? active = _active;
+        if (active == null || !active._started || __instance == null)
+        {
+            return true;
+        }
+
+        if (!active._openContexts.TryGetValue(__instance, out BuilderMenuOpenContext context))
+        {
+            return true;
+        }
+
+        if (context.IsStale)
+        {
+            active._openContexts.Remove(__instance);
+            return true;
+        }
+
+        BuilderMenuCreationScope.Enter(context);
+        __state = new BuildCallState(context.RegionId, context.Slot);
+        return true;
+    }
+
+    private static Exception? CatalogCoroutineStepFinalizer(
+        object __instance,
+        Exception? __exception,
+        BuildCallState __state)
+    {
+        if (!__state.Active)
+        {
+            return __exception;
+        }
+
+        BuilderMenuCreationScope.Exit();
+
+        CoopBuildingFeature? active = _active;
+        if (active != null && __instance != null)
+        {
+            // The window is bound, or the coroutine threw: either way this opening is over and the
+            // table must not keep the state machine alive in spirit.
+            if (__exception != null ||
+                (active._openContexts.TryGetValue(__instance, out BuilderMenuOpenContext context) &&
+                 context.Consumed))
+            {
+                active._openContexts.Remove(__instance);
+            }
+        }
+
+        return __exception;
     }
 
     /// <summary>
@@ -333,6 +482,105 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         _regionInstanceField = regionType.GetField("Instance", StaticFlags);
         _regionCurrentModeField = regionType.GetField("CurrentMode", InstanceFlags);
         _regionStructureToMoveField = regionType.GetField("CurrentStructureToMove", InstanceFlags);
+
+        PatchPlacementLoop(regionType);
+    }
+
+    /// <summary>
+    /// Scopes the placement loop to the player who is driving the cursor.
+    ///
+    /// The real callers of <c>PlayMove</c> are inside <c>PlacementRegion</c>'s own placement
+    /// coroutines, in the demolish branch:
+    /// <c>ClearPrefabs(); StopAllCoroutines(); PlayMove(hoveredStructure);</c>. Because
+    /// <c>ClearPrefabs</c> runs first, the cooperative operation was already closed by the time
+    /// <c>PlayMove</c> arrived — which is exactly how a move ended up unattributed.
+    ///
+    /// Opening the callback scope for the duration of each <c>MoveNext</c> fixes both halves: the
+    /// teardown knows it is a hand-off rather than the end of the session, and the new move inherits
+    /// the owner of the operation that was holding the cursor. Only one player can be inside this
+    /// loop at a time, because the cursor is a singleton, so the attribution is not a guess.
+    /// </summary>
+    private void PatchPlacementLoop(Type regionType)
+    {
+        int scoped = 0;
+
+        for (int index = 0; index < PlacementLoopMethodNames.Length; index++)
+        {
+            MethodInfo? loop = regionType.GetMethod(PlacementLoopMethodNames[index], InstanceFlags);
+            if (loop == null)
+            {
+                continue;
+            }
+
+            MethodInfo? moveNext;
+            try
+            {
+                moveNext = AccessTools.EnumeratorMoveNext(loop);
+            }
+            catch
+            {
+                moveNext = null;
+            }
+
+            if (moveNext == null)
+            {
+                continue;
+            }
+
+            Patch(moveNext, nameof(PlacementLoopStepPrefix), nameof(PlacementLoopStepFinalizer));
+            scoped++;
+        }
+
+        _placementLoopScoped = scoped > 0;
+
+        if (!_placementLoopScoped)
+        {
+            _context.Log.LogWarning(
+                "[BF-BUILD] MOVE_SCOPE_UNAVAILABLE reason=placement-loop-not-found " +
+                "behavior=in-cursor-moves-refused");
+        }
+    }
+
+    /// <summary>Placement coroutines of <c>PlacementRegion</c> that can reach <c>PlayMove</c>.</summary>
+    private static readonly string[] PlacementLoopMethodNames =
+    {
+        "PlaceObject",
+        "PlaceObject_o"
+    };
+
+    private static bool PlacementLoopStepPrefix(out BuildCallState __state)
+    {
+        __state = BuildCallState.Inactive;
+
+        CoopBuildingFeature? active = _active;
+        CoopPlacementOperation? operation = active?._operation;
+
+        if (active == null || !active._started || operation == null || operation.IsStale)
+        {
+            return true;
+        }
+
+        if (!active._sessions.TryGetValue(
+                UnityLiveness.GetObjectId(operation.SourceRegion),
+                out BuilderSession session))
+        {
+            return true;
+        }
+
+        // The scope lives for this one MoveNext only; it never spans frames.
+        BuilderCallbackScope.Enter(session);
+        __state = new BuildCallState(session.RegionId, session.Slot);
+        return true;
+    }
+
+    private static Exception? PlacementLoopStepFinalizer(Exception? __exception, BuildCallState __state)
+    {
+        if (__state.Active)
+        {
+            BuilderCallbackScope.Exit();
+        }
+
+        return __exception;
     }
 
     /// <summary>
@@ -518,9 +766,20 @@ internal sealed class CoopBuildingFeature : ICoopFeature
 
         active.PublishWorldOwnership(__instance, slot, "build-region");
 
+        // The context is picked up by the OpenBuildMenu postfix, inside this same synchronous call,
+        // and from there travels with the coroutine's own state machine.
+        active._pendingOpenContext = new BuilderMenuOpenContext(
+            ++active._openContextIds,
+            regionId,
+            __instance,
+            owner!,
+            slot);
+
         active._context.Log.LogInfo(
             "[BF-BUILD] SESSION_BEGIN owner=" + CoopPlayerRegistry.DescribeSlot(slot) +
-            " region=" + UnityLiveness.Describe(__instance) + " mode=OpeningCatalog");
+            " region=" + UnityLiveness.Describe(__instance) +
+            " context=" + active._openContextIds.ToString(CultureInfo.InvariantCulture) +
+            " mode=OpeningCatalog");
 
         __state = new BuildCallState(regionId, slot);
         return true;
@@ -528,9 +787,16 @@ internal sealed class CoopBuildingFeature : ICoopFeature
 
     private static Exception? EnterFinalizer(Exception? __exception, BuildCallState __state)
     {
+        CoopBuildingFeature? active = _active;
+        if (active != null)
+        {
+            // A context nobody claimed must not leak into the next opening.
+            active._pendingOpenContext = null;
+        }
+
         if (__exception != null && __state.Active)
         {
-            _active?.EndSession(__state.RegionId, "enter-threw");
+            active?.EndSession(__state.RegionId, "enter-threw");
         }
 
         return __exception;
@@ -558,24 +824,35 @@ internal sealed class CoopBuildingFeature : ICoopFeature
             return;
         }
 
-        // The session waiting for a menu is the one that just ran OnInteract.
-        int pendingRegionId = 0;
-        foreach (KeyValuePair<int, BuilderSession> pair in _sessions)
+        // The opening that produced this window is the coroutine step currently executing. There is
+        // no search: two interleaved openings each carry their own context.
+        BuilderMenuOpenContext? context = BuilderMenuCreationScope.Current;
+        if (context == null || context.IsStale)
         {
-            if (pair.Value.MenuId == 0)
-            {
-                pendingRegionId = pair.Key;
-                break;
-            }
-        }
-
-        if (pendingRegionId == 0 || !_sessions.TryGetValue(pendingRegionId, out BuilderSession session))
-        {
+            OperationalLog.Detail(
+                _context.Log,
+                "[BF-BUILD] MENU_UNATTRIBUTED reason=" +
+                (context == null ? "no-open-context" : "stale-open-context") +
+                " behavior=menu-left-unbound");
             return;
         }
 
-        _sessions[pendingRegionId] = session.WithMenu(menuId, menu).WithMode(CoopBuilderMode.Browse);
-        _menuToSession[menuId] = pendingRegionId;
+        int regionId = context.RegionId;
+        if (!_sessions.TryGetValue(regionId, out BuilderSession session) ||
+            session.Slot != context.Slot)
+        {
+            OperationalLog.Detail(
+                _context.Log,
+                "[BF-BUILD] MENU_UNATTRIBUTED reason=session-gone owner=" +
+                CoopPlayerRegistry.DescribeSlot(context.Slot) +
+                " behavior=menu-left-unbound");
+            return;
+        }
+
+        context.Consumed = true;
+
+        _sessions[regionId] = session.WithMenu(menuId, menu).WithMode(CoopBuilderMode.Browse);
+        _menuToSession[menuId] = regionId;
 
         EnterTimeScaleToken(menuId, menu, session.Slot);
         PublishUiOwnership(menu, session.Slot, "build-menu");
@@ -583,7 +860,9 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         OperationalLog.Detail(
             _context.Log,
             "[BF-BUILD] MENU_BOUND owner=" + CoopPlayerRegistry.DescribeSlot(session.Slot) +
-            " menu=" + UnityLiveness.Describe(menu));
+            " context=" + context.ContextId.ToString(CultureInfo.InvariantCulture) +
+            " menu=" + UnityLiveness.Describe(menu) +
+            " resolution=coroutine-context");
     }
 
     private static void MenuHiddenFinalizer(object __instance)
@@ -665,7 +944,7 @@ internal sealed class CoopBuildingFeature : ICoopFeature
 
         if (__exception != null)
         {
-            _active?.EndOperation("place-threw", CoopPlacementOperationState.Failed);
+            _active?.EndOperation("place-threw", CoopPlacementOperationState.Failed, CoopPlacementEndReason.Failed);
         }
 
         return __exception;
@@ -694,12 +973,28 @@ internal sealed class CoopBuildingFeature : ICoopFeature
 
         if (BuilderCallbackScope.Current is not BuilderSession session)
         {
-            // No owning callback in flight: leave the stock single-player path alone rather than
-            // guessing which player asked for the move.
-            OperationalLog.Detail(
-                active._context.Log,
-                "[BF-BUILD] MOVE_UNATTRIBUTED reason=no-callback-scope behavior=stock");
-            return true;
+            // Nothing owns this call. With one player, or with no cooperative session open at all,
+            // there is no cooperative flow to protect and the stock path is correct.
+            if (!active._context.Players.HasBothPlayers || active._sessions.Count == 0)
+            {
+                OperationalLog.Detail(
+                    active._context.Log,
+                    "[BF-BUILD] MOVE_UNSCOPED reason=no-coop-session behavior=stock");
+                return true;
+            }
+
+            // Two players with a cooperative catalogue open: letting this through would move a
+            // building with no cursor claim, no reservation, no captured pose and no owner, so it
+            // is refused. Only this attempt is blocked; the structure and both catalogues stay.
+            active._refusals++;
+
+            active._context.Log.LogWarning(
+                "[BF-BUILD] MOVE_OWNER_UNRESOLVED sessions=" +
+                active._sessions.Count.ToString(CultureInfo.InvariantCulture) +
+                " scoped=" + BfText.Bool(active._placementLoopScoped) +
+                " behavior=move-refused structure=preserved catalog=preserved");
+
+            return false;
         }
 
         if (!active.TryClaimCursor(
@@ -738,7 +1033,7 @@ internal sealed class CoopBuildingFeature : ICoopFeature
     {
         if (__exception != null && __state.Active)
         {
-            _active?.EndOperation("move-threw", CoopPlacementOperationState.Failed);
+            _active?.EndOperation("move-threw", CoopPlacementOperationState.Failed, CoopPlacementEndReason.Failed);
         }
 
         return __exception;
@@ -757,11 +1052,20 @@ internal sealed class CoopBuildingFeature : ICoopFeature
             return;
         }
 
+        active.BeginSignalChain();
+
+        bool confirmed = active._operation.Confirmed;
+
+        // This is the one signal the stock code always emits, so it is where a unified session is
+        // put back on its catalogue — for a cancelled preview exactly as for a committed one.
         active.EndOperation(
-            active._operation.Confirmed ? "confirmed" : "cursor-cleared",
-            active._operation.Confirmed
+            confirmed ? "confirmed" : "cursor-cleared",
+            confirmed
                 ? CoopPlacementOperationState.Completed
-                : CoopPlacementOperationState.Cancelled);
+                : CoopPlacementOperationState.Cancelled,
+            confirmed
+                ? CoopPlacementEndReason.Confirmed
+                : CoopPlacementEndReason.PreviewCancelled);
     }
 
     /// <summary>Catalogue cancel. First level returns to browse, second closes the session.</summary>
@@ -779,23 +1083,40 @@ internal sealed class CoopBuildingFeature : ICoopFeature
             return;
         }
 
+        active.BeginSignalChain();
+
         bool unified = active._context.Config.UnifiedBuildEditMode.Value;
         bool wasPositioning = session.Mode == CoopBuilderMode.PositionNew ||
             session.Mode == CoopBuilderMode.MoveExisting;
 
-        // An unconfirmed preview always restores.
-        active.EndOperation("cancelled", CoopPlacementOperationState.Cancelled);
-
-        if (unified && wasPositioning)
+        // First level: the cursor was active. An unconfirmed preview always restores, and the
+        // return to the catalogue is done by EndOperation — going through it here as well is what
+        // used to open a second window for a single cancellation.
+        if (wasPositioning || active._operation != null)
         {
-            // First cancel: leave the preview but stay in the mode, back on the catalogue.
             active._sessions[regionId] = session.WithMode(CoopBuilderMode.ReturningToBrowse);
-            active.ReturnToCatalog(regionId, "cancel-from-preview");
+            active.EndOperation(
+                "cancelled",
+                CoopPlacementOperationState.Cancelled,
+                CoopPlacementEndReason.PreviewCancelled);
+
+            if (unified)
+            {
+                // EndOperation already reopened the catalogue, or recorded that this chain did.
+                return;
+            }
+
+            active.EndSession(regionId, "cancelled");
             return;
         }
 
-        // Second cancel, or unified mode off: the session ends.
-        active.EndSession(regionId, "cancelled");
+        // Second level: the player was on the catalogue, so this cancel closes the session.
+        active.EndOperation(
+            "catalog-closed",
+            CoopPlacementOperationState.Cancelled,
+            CoopPlacementEndReason.CatalogClosed);
+
+        active.EndSession(regionId, "catalog-closed");
     }
 
     // ---- singleton cursor arbitration ---------------------------------------------------------
@@ -870,7 +1191,17 @@ internal sealed class CoopBuildingFeature : ICoopFeature
     /// Ends the in-flight operation. Restores the moved structure's original pose unless the stock
     /// confirmation signal was seen, and always releases the cursor surface and the reservation.
     /// </summary>
-    private void EndOperation(string reason, CoopPlacementOperationState finalState)
+    /// <summary>
+    /// Ends the in-flight cursor operation.
+    ///
+    /// The exit path matters, not only whether the placement was confirmed: a preview the player
+    /// cancelled and a placement they committed both leave the cursor and both must put a unified
+    /// session back on its catalogue, whereas closing the catalogue itself must not reopen it.
+    /// </summary>
+    private void EndOperation(
+        string reason,
+        CoopPlacementOperationState finalState,
+        CoopPlacementEndReason endReason)
     {
         CoopPlacementOperation? operation = _operation;
         if (operation == null)
@@ -919,16 +1250,56 @@ internal sealed class CoopBuildingFeature : ICoopFeature
             operation.OperationId.ToString(CultureInfo.InvariantCulture) +
             " owner=" + CoopPlayerRegistry.DescribeSlot(operation.Slot) +
             " state=" + finalState +
+            " endReason=" + endReason +
             " confirmed=" + BfText.Bool(operation.Confirmed) +
             " restored=" + BfText.Bool(restore) +
             " reason=" + BfText.Sanitize(reason));
 
-        // Unified mode: after a committed placement the owner goes back to the catalogue instead of
-        // being dropped out of the mode entirely.
-        if (operation.Confirmed && _context.Config.UnifiedBuildEditMode.Value)
+        // Unified mode keeps the owner in the mode after the cursor is done, whether they committed
+        // the placement or cancelled the preview. Closing the catalogue, a scene change, recovery
+        // and teardown all end the mode instead.
+        bool returns = endReason == CoopPlacementEndReason.Confirmed ||
+            endReason == CoopPlacementEndReason.PreviewCancelled;
+
+        if (!returns || !_context.Config.UnifiedBuildEditMode.Value)
         {
-            ReturnToCatalog(UnityLiveness.GetObjectId(operation.SourceRegion), "post-confirm");
+            return;
         }
+
+        int regionId = UnityLiveness.GetObjectId(operation.SourceRegion);
+
+        // The stock cancel path emits both ClearPrefabs and Interaction_PlacementRegion.Cancel in
+        // the same chain. Marking the region here makes the second signal a no-op, so one
+        // cancellation can never open two catalogues.
+        if (!_returnedThisChain.Add(regionId))
+        {
+            return;
+        }
+
+        ReturnToCatalog(
+            regionId,
+            endReason == CoopPlacementEndReason.Confirmed ? "post-confirm" : "post-preview-cancel");
+    }
+
+    /// <summary>
+    /// Regions already returned to their catalogue during the current stock signal chain. Cleared
+    /// at the end of every frame that used it, so it only ever deduplicates signals that belong to
+    /// the same cancellation.
+    /// </summary>
+    private readonly HashSet<int> _returnedThisChain = new(2);
+
+    private int _returnChainFrame = -1;
+
+    private void BeginSignalChain()
+    {
+        int frame = Time.frameCount;
+        if (_returnChainFrame == frame)
+        {
+            return;
+        }
+
+        _returnChainFrame = frame;
+        _returnedThisChain.Clear();
     }
 
     /// <summary>
@@ -1000,10 +1371,30 @@ internal sealed class CoopBuildingFeature : ICoopFeature
                 return false;
             }
 
+            // A reopening is a new opening: it gets its own context, bound to the same session, so
+            // the window it produces is attributed exactly like the first one was.
+            _pendingOpenContext = new BuilderMenuOpenContext(
+                ++_openContextIds,
+                session.RegionId,
+                session.Region,
+                session.Owner,
+                session.Slot);
+
             object? routine = _openBuildMenuMethod.Invoke(session.Region, null);
             if (routine is not System.Collections.IEnumerator enumerator)
             {
+                _pendingOpenContext = null;
                 return false;
+            }
+
+            // The postfix binds the context when the plugin patched OpenBuildMenu; when it did not,
+            // this direct binding keeps the reopened window attributable anyway.
+            if (_pendingOpenContext != null)
+            {
+                BuilderMenuOpenContext context = _pendingOpenContext;
+                _pendingOpenContext = null;
+                _openContexts.Remove(enumerator);
+                _openContexts.Add(enumerator, context);
             }
 
             behaviour.StartCoroutine(enumerator);
@@ -1020,6 +1411,18 @@ internal sealed class CoopBuildingFeature : ICoopFeature
     }
 
     private MethodInfo? _openBuildMenuMethod;
+
+    /// <summary>
+    /// Coroutine state machine → the opening that created it. A weak table, so a coroutine the game
+    /// abandons is collected without this feature holding it alive.
+    /// </summary>
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, BuilderMenuOpenContext>
+        _openContexts = new();
+
+    private BuilderMenuOpenContext? _pendingOpenContext;
+    private int _openContextIds;
+    private bool _catalogCorrelationBound;
+    private bool _placementLoopScoped;
     private FieldInfo? _regionInstanceField;
     private FieldInfo? _regionCurrentModeField;
     private FieldInfo? _regionStructureToMoveField;
@@ -1265,7 +1668,7 @@ internal sealed class CoopBuildingFeature : ICoopFeature
 
         if (_operation != null && _operation.IsStale)
         {
-            EndOperation("recovery", CoopPlacementOperationState.Cancelled);
+            EndOperation("recovery", CoopPlacementOperationState.Cancelled, CoopPlacementEndReason.Recovery);
             released++;
         }
 
@@ -1351,7 +1754,8 @@ internal sealed class CoopBuildingFeature : ICoopFeature
                 "manual-recovery",
                 _operation.Confirmed
                     ? CoopPlacementOperationState.Completed
-                    : CoopPlacementOperationState.Cancelled);
+                    : CoopPlacementOperationState.Cancelled,
+                CoopPlacementEndReason.Recovery);
             released++;
         }
 

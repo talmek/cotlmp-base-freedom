@@ -279,6 +279,11 @@ namespace UnityEngine
         public Rect rect { get; set; }
         public Vector2 anchoredPosition { get; set; }
         public Vector2 sizeDelta { get; set; }
+
+        // Defaults deliberately match Unity's, so a test can tell "explicitly set" from "inherited".
+        public Vector2 anchorMin { get; set; } = new Vector2(0.5f, 0.5f);
+        public Vector2 anchorMax { get; set; } = new Vector2(0.5f, 0.5f);
+        public Vector2 pivot { get; set; } = new Vector2(0.5f, 0.5f);
     }
 
     public class Camera : Component

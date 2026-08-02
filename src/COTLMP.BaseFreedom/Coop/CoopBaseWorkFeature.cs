@@ -753,6 +753,25 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
         return __exception;
     }
 
+    /// <summary>
+    /// Undoes only what the refused entry call itself took.
+    ///
+    /// The surviving execution keeps its own reservation and surface, so neither is released here:
+    /// both calls asked for the same <c>(target, kind)</c> and the same surface, and the holder is
+    /// unchanged. Only the snapshot this call rented goes back to the pool.
+    /// </summary>
+    private void ReleaseDuplicateEntry(WorkCallState state, CoopRoutineExecution existing)
+    {
+        ReturnSnapshot(state.MenuSnapshot);
+
+        if (state.Surface != CoopGlobalSurface.None &&
+            _surfaces.GetHolder(state.Surface) != existing.Slot)
+        {
+            // Only if the refused call is what put a different holder on the surface.
+            _surfaces.Release(state.Surface, state.Slot, "duplicate-execution");
+        }
+    }
+
     /// <summary>Releases everything the entry call took, without going through the registry.</summary>
     private void ReleaseImmediate(WorkCallState state, CoopRoutineEndReason reason)
     {
@@ -783,6 +802,40 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
 
         int targetId = UnityLiveness.GetObjectId(state.Interaction);
         CoopExecutionKey key = new(targetId, state.Slot);
+
+        if (_executions.TryGetValue(key, out CoopRoutineExecution? existing))
+        {
+            float check = Time.unscaledTime;
+
+            if (!IsExecutionInvalid(existing, check))
+            {
+                // The same player already has a live durable action on this object. Overwriting the
+                // record would leak its reservation, surface, menu ownership and pooled snapshot,
+                // so the new entry is refused and the existing lifecycle is left intact.
+                OperationalLog.Throttled(
+                    _context.Log,
+                    "work-duplicate:" + state.Adapter.AdapterId,
+                    "[BF-WORK] DUPLICATE_EXECUTION_REFUSED id=" +
+                    existing.ExecutionId.ToString(CultureInfo.InvariantCulture) +
+                    " owner=" + CoopPlayerRegistry.DescribeSlot(state.Slot) +
+                    " adapter=" + state.Adapter.AdapterId +
+                    " behavior=existing-execution-preserved");
+
+                ReleaseDuplicateEntry(state, existing);
+                return;
+            }
+
+            // The old one is genuinely finished or broken: close it properly first, so its tokens
+            // are released once and by their owner, and only then take the slot.
+            existing.EndReason = CoopRoutineEndReason.Recovery;
+            CloseExecution(key);
+
+            OperationalLog.Detail(
+                _context.Log,
+                "[BF-WORK] STALE_EXECUTION_REPLACED id=" +
+                existing.ExecutionId.ToString(CultureInfo.InvariantCulture) +
+                " owner=" + CoopPlayerRegistry.DescribeSlot(state.Slot));
+        }
 
         CoopRoutineExecution execution = new(
             ++_executionIds,
