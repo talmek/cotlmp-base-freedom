@@ -121,7 +121,7 @@ internal sealed class CoopBuildingFeature : ICoopFeature
 
         if (cancel != null)
         {
-            Patch(cancel, null, nameof(CatalogCancelFinalizer));
+            Patch(cancel, nameof(CatalogCancelPrefix), nameof(CatalogCancelFinalizer));
         }
 
         PatchCatalogCoroutine(interactionType);
@@ -162,7 +162,7 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         BuilderCallbackScope.Reset();
         BuilderMenuCreationScope.Reset();
         _pendingOpenContext = null;
-        _returnedThisChain.Clear();
+        _cancelArbiter.Reset();
 
         _sessions.Clear();
         _menuToSession.Clear();
@@ -191,8 +191,7 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         BuilderCallbackScope.Reset();
         BuilderMenuCreationScope.Reset();
         _pendingOpenContext = null;
-        _returnedThisChain.Clear();
-        _returnChainFrame = -1;
+        _cancelArbiter.Reset();
 
         if (_sessions.Count > 0)
         {
@@ -1068,33 +1067,80 @@ internal sealed class CoopBuildingFeature : ICoopFeature
                 : CoopPlacementEndReason.PreviewCancelled);
     }
 
-    /// <summary>Catalogue cancel. First level returns to browse, second closes the session.</summary>
-    private static void CatalogCancelFinalizer(object __instance)
+    /// <summary>
+    /// Captures where this cancellation started, before the stock body runs.
+    ///
+    /// This has to happen in the prefix: by the time the finalizer runs, <c>ClearPrefabs</c> may
+    /// already have ended the operation and returned the session to its catalogue, at which point
+    /// the state reads exactly like a fresh cancel from the catalogue.
+    /// </summary>
+    private static bool CatalogCancelPrefix(object __instance, out BuildCallState __state)
     {
+        __state = BuildCallState.Inactive;
+
         CoopBuildingFeature? active = _active;
         if (active == null || !active._started)
         {
-            return;
+            return true;
         }
 
         int regionId = UnityLiveness.GetObjectId(__instance);
         if (!active._sessions.TryGetValue(regionId, out BuilderSession session))
         {
-            return;
+            return true;
         }
 
         active.BeginSignalChain();
 
-        bool unified = active._context.Config.UnifiedBuildEditMode.Value;
-        bool wasPositioning = session.Mode == CoopBuilderMode.PositionNew ||
-            session.Mode == CoopBuilderMode.MoveExisting;
+        bool cursorHeld = active._operation != null &&
+            !active._operation.IsStale &&
+            UnityLiveness.GetObjectId(active._operation.SourceRegion) == regionId;
 
-        // First level: the cursor was active. An unconfirmed preview always restores, and the
-        // return to the catalogue is done by EndOperation — going through it here as well is what
-        // used to open a second window for a single cancellation.
-        if (wasPositioning || active._operation != null)
+        CoopCancelOrigin origin = CoopBuilderCancelArbiter.Classify(session.Mode, cursorHeld);
+
+        __state = new BuildCallState(regionId, session.Slot, origin);
+        return true;
+    }
+
+    /// <summary>
+    /// Acts on the captured origin. One user cancellation reaches here at most once as a real
+    /// decision: a signal whose chain already returned this region is inert.
+    /// </summary>
+    private static Exception? CatalogCancelFinalizer(Exception? __exception, BuildCallState __state)
+    {
+        CoopBuildingFeature? active = _active;
+        if (active == null || !active._started || !__state.Active)
         {
-            active._sessions[regionId] = session.WithMode(CoopBuilderMode.ReturningToBrowse);
+            return __exception;
+        }
+
+        int regionId = __state.RegionId;
+        CoopCancelOutcome outcome = active._cancelArbiter.Resolve(__state.CancelOrigin, regionId);
+
+        if (outcome == CoopCancelOutcome.AlreadyReturned)
+        {
+            // ClearPrefabs already handled this cancellation. The session stays open, on its
+            // catalogue, with exactly one window.
+            OperationalLog.Detail(
+                active._context.Log,
+                "[BF-BUILD] CANCEL_DUPLICATE_SUPPRESSED owner=" +
+                CoopPlayerRegistry.DescribeSlot(__state.Slot) +
+                " origin=" + __state.CancelOrigin +
+                " behavior=session-kept");
+            return __exception;
+        }
+
+        bool unified = active._context.Config.UnifiedBuildEditMode.Value;
+
+        if (outcome == CoopCancelOutcome.ReturnToCatalog)
+        {
+            if (active._sessions.TryGetValue(regionId, out BuilderSession session))
+            {
+                active._sessions[regionId] = session.WithMode(CoopBuilderMode.ReturningToBrowse);
+            }
+
+            // An unconfirmed preview always restores; EndOperation is what reopens the catalogue
+            // and records the return, so this path never opens a second window.
             active.EndOperation(
                 "cancelled",
                 CoopPlacementOperationState.Cancelled,
@@ -1102,21 +1148,21 @@ internal sealed class CoopBuildingFeature : ICoopFeature
 
             if (unified)
             {
-                // EndOperation already reopened the catalogue, or recorded that this chain did.
-                return;
+                return __exception;
             }
 
             active.EndSession(regionId, "cancelled");
-            return;
+            return __exception;
         }
 
-        // Second level: the player was on the catalogue, so this cancel closes the session.
+        // The player was on the catalogue: this cancel closes the session.
         active.EndOperation(
             "catalog-closed",
             CoopPlacementOperationState.Cancelled,
             CoopPlacementEndReason.CatalogClosed);
 
         active.EndSession(regionId, "catalog-closed");
+        return __exception;
     }
 
     // ---- singleton cursor arbitration ---------------------------------------------------------
@@ -1269,9 +1315,9 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         int regionId = UnityLiveness.GetObjectId(operation.SourceRegion);
 
         // The stock cancel path emits both ClearPrefabs and Interaction_PlacementRegion.Cancel in
-        // the same chain. Marking the region here makes the second signal a no-op, so one
-        // cancellation can never open two catalogues.
-        if (!_returnedThisChain.Add(regionId))
+        // the same chain. Recording the return here makes the second signal a no-op, so one
+        // cancellation can never open two catalogues nor close the session it just reopened.
+        if (!_cancelArbiter.TryRecordReturn(regionId))
         {
             return;
         }
@@ -1282,24 +1328,14 @@ internal sealed class CoopBuildingFeature : ICoopFeature
     }
 
     /// <summary>
-    /// Regions already returned to their catalogue during the current stock signal chain. Cleared
-    /// at the end of every frame that used it, so it only ever deduplicates signals that belong to
-    /// the same cancellation.
+    /// Decides what each cancel signal means. Pure logic, so the two-signal sequence is covered by
+    /// the smoke tests rather than only by reading the source.
     /// </summary>
-    private readonly HashSet<int> _returnedThisChain = new(2);
-
-    private int _returnChainFrame = -1;
+    private readonly CoopBuilderCancelArbiter _cancelArbiter = new();
 
     private void BeginSignalChain()
     {
-        int frame = Time.frameCount;
-        if (_returnChainFrame == frame)
-        {
-            return;
-        }
-
-        _returnChainFrame = frame;
-        _returnedThisChain.Clear();
+        _cancelArbiter.BeginChain(Time.frameCount);
     }
 
     /// <summary>
@@ -1816,14 +1852,24 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         internal static BuildCallState Inactive => default;
 
         internal BuildCallState(int regionId, CoopPlayerSlot slot)
+            : this(regionId, slot, CoopCancelOrigin.None)
+        {
+        }
+
+        internal BuildCallState(int regionId, CoopPlayerSlot slot, CoopCancelOrigin cancelOrigin)
         {
             RegionId = regionId;
             Slot = slot;
+            CancelOrigin = cancelOrigin;
             Active = true;
         }
 
         internal int RegionId { get; }
         internal CoopPlayerSlot Slot { get; }
+
+        /// <summary>Where a cancellation started, captured before the stock body ran.</summary>
+        internal CoopCancelOrigin CancelOrigin { get; }
+
         internal bool Active { get; }
     }
 }

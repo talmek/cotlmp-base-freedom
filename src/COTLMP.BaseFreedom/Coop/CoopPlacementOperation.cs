@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using COTLMP.BaseFreedom.Followers;
 using UnityEngine;
 
@@ -107,6 +108,128 @@ internal enum CoopPlacementEndReason
     SceneTransition = 4,
     Recovery = 5,
     Dispose = 6
+}
+
+/// <summary>Where a cancellation started, read before the stock body could change anything.</summary>
+internal enum CoopCancelOrigin
+{
+    /// <summary>No cooperative session owns this cancel.</summary>
+    None = 0,
+
+    /// <summary>The cursor was active: the player was positioning or moving something.</summary>
+    Preview = 1,
+
+    /// <summary>The player was browsing the catalogue.</summary>
+    Catalog = 2
+}
+
+/// <summary>What a cancel signal must do.</summary>
+internal enum CoopCancelOutcome
+{
+    /// <summary>Leave the preview and put the owner back on their catalogue.</summary>
+    ReturnToCatalog = 0,
+
+    /// <summary>This chain already returned; the signal is a duplicate and must do nothing.</summary>
+    AlreadyReturned = 1,
+
+    /// <summary>The catalogue itself was cancelled: close the session.</summary>
+    EndSession = 2
+}
+
+/// <summary>
+/// Decides what one cancel signal means.
+///
+/// A single user cancellation reaches this plugin twice: <c>PlacementRegion.ClearPrefabs</c> tears
+/// the cursor down, and the catalogue's own <c>OnCancel</c> reaches
+/// <c>Interaction_PlacementRegion.Cancel</c>. Reading the session state *after* the stock body ran
+/// cannot tell those apart — by then the operation is null and the session is already back on
+/// <c>OpeningCatalog</c>, so the second signal looked exactly like a fresh cancel from the catalogue
+/// and closed the session the player had just been returned to.
+///
+/// So two things decide instead: the origin captured <em>before</em> the stock body, and whether
+/// this chain has already returned that region. Pure logic with no Unity dependency, so the whole
+/// two-signal sequence is exercised by the smoke tests.
+/// </summary>
+internal sealed class CoopBuilderCancelArbiter
+{
+    private readonly HashSet<int> _returnedThisChain = new(2);
+    private int _chainFrame = -1;
+
+    /// <summary>
+    /// Opens the chain for this frame. Signals belonging to one user cancellation arrive in the
+    /// same frame, so the frame is the chain.
+    /// </summary>
+    internal void BeginChain(int frame)
+    {
+        if (_chainFrame == frame)
+        {
+            return;
+        }
+
+        _chainFrame = frame;
+        _returnedThisChain.Clear();
+    }
+
+    /// <summary>
+    /// Records that this region has been put back on its catalogue during the current chain.
+    /// Returns false when the chain had already done it, which is what stops a second window.
+    /// </summary>
+    internal bool TryRecordReturn(int regionId)
+    {
+        return _returnedThisChain.Add(regionId);
+    }
+
+    internal bool HasReturned(int regionId)
+    {
+        return _returnedThisChain.Contains(regionId);
+    }
+
+    /// <summary>
+    /// Classifies a cancellation from the state that existed before the stock body ran.
+    /// <paramref name="cursorHeld"/> is authoritative; the session mode covers the window between
+    /// asking for the cursor and getting it.
+    /// </summary>
+    internal static CoopCancelOrigin Classify(CoopBuilderMode mode, bool cursorHeld)
+    {
+        if (cursorHeld)
+        {
+            return CoopCancelOrigin.Preview;
+        }
+
+        return mode switch
+        {
+            CoopBuilderMode.WaitingForCursor => CoopCancelOrigin.Preview,
+            CoopBuilderMode.PositionNew => CoopCancelOrigin.Preview,
+            CoopBuilderMode.SelectExisting => CoopCancelOrigin.Preview,
+            CoopBuilderMode.MoveExisting => CoopCancelOrigin.Preview,
+            _ => CoopCancelOrigin.Catalog
+        };
+    }
+
+    /// <summary>
+    /// Resolves one cancel signal.
+    ///
+    /// The already-returned test comes first and does not depend on the classification: whatever
+    /// this signal looks like now, if the same chain already returned the region then it is the
+    /// second half of one cancellation and must be inert.
+    /// </summary>
+    internal CoopCancelOutcome Resolve(CoopCancelOrigin origin, int regionId)
+    {
+        if (HasReturned(regionId))
+        {
+            return CoopCancelOutcome.AlreadyReturned;
+        }
+
+        return origin == CoopCancelOrigin.Preview
+            ? CoopCancelOutcome.ReturnToCatalog
+            : CoopCancelOutcome.EndSession;
+    }
+
+    internal void Reset()
+    {
+        _returnedThisChain.Clear();
+        _chainFrame = -1;
+    }
 }
 
 /// <summary>

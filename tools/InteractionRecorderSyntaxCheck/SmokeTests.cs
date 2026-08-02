@@ -92,6 +92,10 @@ internal static class Program
 
         EndReasonDecidesTheReturnToCatalog();
         DuplicateCancelSignalsOpenOneCatalog();
+        PreviewCancelWithoutAPriorReturnGoesBackToTheCatalog();
+        CancelOriginCoversTheWaitingForCursorWindow();
+        CancelChainsDoNotLeakAcrossFrames();
+        CancelDecisionIsCapturedBeforeTheStockBody();
 
         BusyHintDoesNotReplaceDurableOwnership();
         ExpiredHintRevealsTheDurableOwnerAgain();
@@ -1348,19 +1352,146 @@ internal static class Program
             "closing the catalogue must end the session instead of reopening it");
     }
 
+    // The regression this reproduces: one user cancellation reaches the plugin twice. ClearPrefabs
+    // ended the operation and returned the session to its catalogue; the Cancel finalizer then read
+    // the post-body state, saw no operation and a session on OpeningCatalog, classified it as a
+    // fresh cancel from the catalogue, and closed the session the player had just been returned to.
     private static void DuplicateCancelSignalsOpenOneCatalog()
+    {
+        const int regionId = 42;
+        CoopBuilderCancelArbiter arbiter = new();
+
+        // --- frame N: the player cancels an active preview -------------------------------------
+        arbiter.BeginChain(frame: 100);
+
+        // The Cancel prefix runs before the stock body, while the cursor is still held.
+        CoopCancelOrigin origin = CoopBuilderCancelArbiter.Classify(
+            CoopBuilderMode.PositionNew,
+            cursorHeld: true);
+        Assert(
+            origin == CoopCancelOrigin.Preview,
+            "a cancel starting with the cursor active is a preview cancel");
+
+        // ClearPrefabs runs first and returns the session to its catalogue.
+        Assert(
+            arbiter.TryRecordReturn(regionId),
+            "ClearPrefabs performs the one return this chain is allowed");
+
+        // Now the Cancel finalizer runs. The session is on OpeningCatalog and the operation is
+        // gone, but the captured origin and the recorded return are what decide.
+        CoopCancelOutcome outcome = arbiter.Resolve(origin, regionId);
+        Assert(
+            outcome == CoopCancelOutcome.AlreadyReturned,
+            "the second signal of one cancellation must be inert, not a session close");
+        Assert(
+            outcome != CoopCancelOutcome.EndSession,
+            "the session must stay open after cancelling a preview");
+        Assert(
+            outcome != CoopCancelOutcome.ReturnToCatalog,
+            "and must not open a second catalogue");
+
+        // --- frame N+1: the player cancels again, now from the catalogue ------------------------
+        arbiter.BeginChain(frame: 101);
+        Assert(
+            !arbiter.HasReturned(regionId),
+            "a new chain starts with no recorded return");
+
+        CoopCancelOrigin fromCatalog = CoopBuilderCancelArbiter.Classify(
+            CoopBuilderMode.Browse,
+            cursorHeld: false);
+        Assert(
+            fromCatalog == CoopCancelOrigin.Catalog,
+            "a cancel starting on the catalogue is a catalogue cancel");
+        Assert(
+            arbiter.Resolve(fromCatalog, regionId) == CoopCancelOutcome.EndSession,
+            "the second cancellation closes the session");
+    }
+
+    // A cancel that arrives with the cursor active but no ClearPrefabs before it — the non-unified
+    // path, and the path where the preview is torn down by the Cancel body itself.
+    private static void PreviewCancelWithoutAPriorReturnGoesBackToTheCatalog()
+    {
+        const int regionId = 7;
+        CoopBuilderCancelArbiter arbiter = new();
+        arbiter.BeginChain(frame: 200);
+
+        CoopCancelOrigin origin = CoopBuilderCancelArbiter.Classify(
+            CoopBuilderMode.MoveExisting,
+            cursorHeld: true);
+
+        Assert(
+            arbiter.Resolve(origin, regionId) == CoopCancelOutcome.ReturnToCatalog,
+            "with nothing recorded yet, a preview cancel is the one that returns");
+
+        arbiter.TryRecordReturn(regionId);
+        Assert(
+            arbiter.Resolve(origin, regionId) == CoopCancelOutcome.AlreadyReturned,
+            "and a repeat within the same chain is suppressed");
+    }
+
+    // The window between asking for the cursor and holding it must not read as a catalogue cancel.
+    private static void CancelOriginCoversTheWaitingForCursorWindow()
+    {
+        Assert(
+            CoopBuilderCancelArbiter.Classify(CoopBuilderMode.WaitingForCursor, cursorHeld: false) ==
+                CoopCancelOrigin.Preview,
+            "a session waiting for the cursor is already past the catalogue");
+        Assert(
+            CoopBuilderCancelArbiter.Classify(CoopBuilderMode.SelectExisting, cursorHeld: false) ==
+                CoopCancelOrigin.Preview,
+            "selecting an existing building is part of the preview flow");
+        Assert(
+            CoopBuilderCancelArbiter.Classify(CoopBuilderMode.Browse, cursorHeld: false) ==
+                CoopCancelOrigin.Catalog,
+            "browsing is a catalogue cancel");
+        Assert(
+            CoopBuilderCancelArbiter.Classify(CoopBuilderMode.OpeningCatalog, cursorHeld: false) ==
+                CoopCancelOrigin.Catalog,
+            "a session that has just reopened its catalogue is a catalogue cancel");
+        Assert(
+            CoopBuilderCancelArbiter.Classify(CoopBuilderMode.OpeningCatalog, cursorHeld: true) ==
+                CoopCancelOrigin.Preview,
+            "a held cursor is authoritative over the recorded mode");
+    }
+
+    private static void CancelChainsDoNotLeakAcrossFrames()
+    {
+        CoopBuilderCancelArbiter arbiter = new();
+
+        arbiter.BeginChain(frame: 300);
+        arbiter.TryRecordReturn(1);
+        arbiter.BeginChain(frame: 300);
+        Assert(
+            arbiter.HasReturned(1),
+            "re-entering the same frame must not clear the chain");
+
+        arbiter.BeginChain(frame: 301);
+        Assert(!arbiter.HasReturned(1), "a new frame is a new chain");
+
+        arbiter.TryRecordReturn(1);
+        arbiter.Reset();
+        Assert(
+            !arbiter.HasReturned(1),
+            "a scene transition or teardown clears the chain outright");
+    }
+
+    // Secondary gate only: the behaviour above is the proof.
+    private static void CancelDecisionIsCapturedBeforeTheStockBody()
     {
         string source = ReadSource("Coop", "CoopBuildingFeature.cs");
 
         Assert(
-            source.Contains("_returnedThisChain"),
-            "the stock cancel emits ClearPrefabs and Cancel in one chain; the second must be a no-op");
+            source.Contains("CatalogCancelPrefix"),
+            "the origin must be captured in a prefix, before the stock body runs");
         Assert(
-            source.Contains("BeginSignalChain"),
-            "the deduplication window must be scoped to the frame that used it");
+            source.Contains("CoopBuilderCancelArbiter.Classify(session.Mode, cursorHeld)"),
+            "classification uses the pre-stock session mode and cursor state");
         Assert(
-            source.Contains("if (!_returnedThisChain.Add(regionId))"),
-            "a region already returned in this chain must not open a second window");
+            source.Contains("active._cancelArbiter.Resolve(__state.CancelOrigin, regionId)"),
+            "the finalizer must act on the captured origin, not on the post-body state");
+        Assert(
+            !source.Contains("bool wasPositioning = session.Mode =="),
+            "the post-body mode read must be gone");
     }
 
     // ---- 0.19.1: ownership layers --------------------------------------------------------------
