@@ -3,8 +3,10 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.Linq.Expressions;
 using System.Reflection;
 using BepInEx.Logging;
+using COTLMP.BaseFreedom.Followers;
 using HarmonyLib;
 using UnityEngine;
 
@@ -59,6 +61,12 @@ internal sealed class IndependentPlantingNavigationControllerV2 : IDisposable
     private MethodInfo? _cancelDownMethod;
     private MethodInfo? _horizontalAxisMethod;
     private MethodInfo? _verticalAxisMethod;
+
+    // Compiled once at bind time; removes four reflective dispatches per owner per frame.
+    private Func<object, bool>? _acceptDownAccessor;
+    private Func<object, bool>? _cancelDownAccessor;
+    private Func<object, float>? _horizontalAxisAccessor;
+    private Func<object, float>? _verticalAxisAccessor;
     private bool _started;
     private bool _multiplexing;
     private bool _warnedInputUnavailable;
@@ -271,10 +279,24 @@ internal sealed class IndependentPlantingNavigationControllerV2 : IDisposable
             _cancelDownMethod = cancelDown;
             _horizontalAxisMethod = horizontalAxis;
             _verticalAxisMethod = verticalAxis;
+
+            _acceptDownAccessor = TryCompileInputAccessor<bool>(inputUi, acceptDown);
+            _cancelDownAccessor = TryCompileInputAccessor<bool>(inputUi, cancelDown);
+            _horizontalAxisAccessor = TryCompileInputAccessor<float>(inputUi, horizontalAxis);
+            _verticalAxisAccessor = TryCompileInputAccessor<float>(inputUi, verticalAxis);
+
+            int compiled =
+                (_acceptDownAccessor != null ? 1 : 0) +
+                (_cancelDownAccessor != null ? 1 : 0) +
+                (_horizontalAxisAccessor != null ? 1 : 0) +
+                (_verticalAxisAccessor != null ? 1 : 0);
+
             _warnedInputUnavailable = false;
 
             _log.LogInfo(
-                $"[BF-PLANT-NAV] INPUT_BOUND type={Sanitize(inputUiType.FullName)}");
+                $"[BF-PLANT-NAV] INPUT_BOUND type={Sanitize(inputUiType.FullName)} " +
+                $"delegates={compiled.ToString(CultureInfo.InvariantCulture)}/4 " +
+                "fallback=cached-methodinfo");
             return true;
         }
         catch (Exception exception)
@@ -551,14 +573,14 @@ internal sealed class IndependentPlantingNavigationControllerV2 : IDisposable
 
         if (state.ButtonDelay <= 0.0f)
         {
-            if (InvokeInputBoolean(_acceptDownMethod, state))
+            if (InvokeInputBoolean(_acceptDownAccessor, _acceptDownMethod, state))
             {
                 ConfirmSelection(state);
                 state.ButtonDelay = ButtonDelay;
                 return;
             }
 
-            if (InvokeInputBoolean(_cancelDownMethod, state))
+            if (InvokeInputBoolean(_cancelDownAccessor, _cancelDownMethod, state))
             {
                 CancelSelector(state);
                 state.ButtonDelay = ButtonDelay;
@@ -566,8 +588,8 @@ internal sealed class IndependentPlantingNavigationControllerV2 : IDisposable
             }
         }
 
-        float horizontal = InvokeInputFloat(_horizontalAxisMethod, state);
-        float vertical = InvokeInputFloat(_verticalAxisMethod, state);
+        float horizontal = InvokeInputFloat(_horizontalAxisAccessor, _horizontalAxisMethod, state);
+        float vertical = InvokeInputFloat(_verticalAxisAccessor, _verticalAxisMethod, state);
 
         if (Math.Abs(horizontal) < AxisThreshold && Math.Abs(vertical) < AxisThreshold)
         {
@@ -715,29 +737,51 @@ internal sealed class IndependentPlantingNavigationControllerV2 : IDisposable
         state.SelectedIndex = -1;
     }
 
+    /// <summary>
+    /// Consumes the accept input exactly once and dispatches the stock confirm callback for the
+    /// selected button. The mod adds no wait of its own: the button contract is resolved from a
+    /// per-type cache, the argument array is the shared empty one, and the routine log line is
+    /// verbose-only so the critical path does not perform a synchronous BepInEx disk write.
+    ///
+    /// The timing split lets a real regression be attributed. "mod" is everything this method does
+    /// besides the callback; "stock" is the game's own TryPerformConfirmAction, which is where seed
+    /// and fertiliser application, asset loads and the overlay close actually happen.
+    /// </summary>
     private void ConfirmSelection(OwnerNavigationState state)
     {
         object? selected = state.SelectedButton;
-        if (selected == null)
+        if (selected == null || state.ConfirmDispatched)
         {
             return;
         }
 
-        ButtonContract contract = GetButtonContract(selected.GetType());
-        long startedAt = Stopwatch.GetTimestamp();
-        InvokeOptional(selected, contract.Confirm, Array.Empty<object>());
-        double durationMilliseconds = GetElapsedMilliseconds(startedAt);
+        // A single accept edge must never reach the stock callback twice: the overlay may stay
+        // alive for a frame after confirming, and the stock navigator can also be polling it.
+        state.ConfirmDispatched = true;
 
-        _log.LogInfo(
+        long enteredAt = Stopwatch.GetTimestamp();
+        ButtonContract contract = GetButtonContract(selected.GetType());
+        double modMilliseconds = GetElapsedMilliseconds(enteredAt);
+
+        long callbackAt = Stopwatch.GetTimestamp();
+        InvokeOptional(selected, contract.Confirm, Array.Empty<object>());
+        double stockMilliseconds = GetElapsedMilliseconds(callbackAt);
+
+        OperationalLog.Detail(
+            _log,
             $"[BF-PLANT-NAV] CONFIRM owner={FormatUnityObject(state.Owner)} " +
             $"index={state.SelectedIndex.ToString(CultureInfo.InvariantCulture)} " +
-            $"durationMs={durationMilliseconds.ToString("0.###", CultureInfo.InvariantCulture)}");
+            $"modMs={modMilliseconds.ToString("0.###", CultureInfo.InvariantCulture)} " +
+            $"stockMs={stockMilliseconds.ToString("0.###", CultureInfo.InvariantCulture)}");
 
-        if (durationMilliseconds >= SlowConfirmThresholdMilliseconds)
+        double totalMilliseconds = modMilliseconds + stockMilliseconds;
+        if (totalMilliseconds >= SlowConfirmThresholdMilliseconds)
         {
             _log.LogWarning(
-                $"[BF-PLANT-NAV] CONFIRM_SLOW owner={FormatUnityObject(state.Owner)} " +
-                $"durationMs={durationMilliseconds.ToString("0.###", CultureInfo.InvariantCulture)} " +
+                $"[BF-PLANT-PERF] SLOW_CONFIRM owner={FormatUnityObject(state.Owner)} " +
+                $"totalMs={totalMilliseconds.ToString("0.###", CultureInfo.InvariantCulture)} " +
+                $"modMs={modMilliseconds.ToString("0.###", CultureInfo.InvariantCulture)} " +
+                $"stockMs={stockMilliseconds.ToString("0.###", CultureInfo.InvariantCulture)} " +
                 "scope=game-selection-callback");
         }
     }
@@ -837,10 +881,25 @@ internal sealed class IndependentPlantingNavigationControllerV2 : IDisposable
         }
     }
 
-    private bool InvokeInputBoolean(MethodInfo? method, OwnerNavigationState state)
+    /// <summary>
+    /// Reads one boolean input for an owner. With two selectors open the navigation loop asks for
+    /// accept, cancel and two axes per owner every frame; going through MethodInfo.Invoke for all
+    /// eight meant eight reflective dispatches and eight boxed return values per frame. A compiled
+    /// delegate is bound once at input-bind time and used from then on. If the runtime refuses to
+    /// compile the delegate the cached MethodInfo is still used, so behaviour never regresses.
+    /// </summary>
+    private bool InvokeInputBoolean(
+        Func<object, bool>? accessor,
+        MethodInfo? method,
+        OwnerNavigationState state)
     {
         try
         {
+            if (accessor != null)
+            {
+                return accessor(state.Owner);
+            }
+
             return method?.Invoke(_inputUi, state.InputArguments) is bool value && value;
         }
         catch
@@ -849,10 +908,18 @@ internal sealed class IndependentPlantingNavigationControllerV2 : IDisposable
         }
     }
 
-    private float InvokeInputFloat(MethodInfo? method, OwnerNavigationState state)
+    private float InvokeInputFloat(
+        Func<object, float>? accessor,
+        MethodInfo? method,
+        OwnerNavigationState state)
     {
         try
         {
+            if (accessor != null)
+            {
+                return accessor(state.Owner);
+            }
+
             object? result = method?.Invoke(_inputUi, state.InputArguments);
             return result == null
                 ? 0.0f
@@ -861,6 +928,42 @@ internal sealed class IndependentPlantingNavigationControllerV2 : IDisposable
         catch
         {
             return 0.0f;
+        }
+    }
+
+    /// <summary>
+    /// Builds a closed-over delegate for <paramref name="method"/> bound to the input singleton.
+    /// Returns null when the expression cannot be compiled, in which case the caller keeps using
+    /// the cached MethodInfo.
+    /// </summary>
+    private static Func<object, TResult>? TryCompileInputAccessor<TResult>(
+        object inputUi,
+        MethodInfo? method)
+    {
+        if (method == null)
+        {
+            return null;
+        }
+
+        try
+        {
+            ParameterInfo[] parameters = method.GetParameters();
+            if (parameters.Length != 1 || method.ReturnType != typeof(TResult))
+            {
+                return null;
+            }
+
+            ParameterExpression ownerParameter = Expression.Parameter(typeof(object), "owner");
+            MethodCallExpression call = Expression.Call(
+                Expression.Constant(inputUi),
+                method,
+                Expression.Convert(ownerParameter, parameters[0].ParameterType));
+
+            return Expression.Lambda<Func<object, TResult>>(call, ownerParameter).Compile();
+        }
+        catch
+        {
+            return null;
         }
     }
 
@@ -1073,6 +1176,12 @@ internal sealed class IndependentPlantingNavigationControllerV2 : IDisposable
         internal int SelectedIndex { get; set; } = -1;
         internal float SelectionDelay { get; set; }
         internal float ButtonDelay { get; set; }
+
+        /// <summary>
+        /// Latched when the accept edge has already been forwarded to the stock callback for this
+        /// selector, so a second poll in the same lifetime cannot plant or fertilise twice.
+        /// </summary>
+        internal bool ConfirmDispatched { get; set; }
         internal int NavigationHold { get; set; }
 
         internal object? SelectedButton =>

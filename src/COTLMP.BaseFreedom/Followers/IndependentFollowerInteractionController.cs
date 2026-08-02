@@ -1,13 +1,14 @@
 using System;
 using System.Collections;
+using System.Diagnostics.CodeAnalysis;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using BepInEx.Logging;
 using HarmonyLib;
 using UnityEngine;
+using LocalSession = COTLMP.BaseFreedom.Followers.FollowerLocalSession;
 
 namespace COTLMP.BaseFreedom.Followers;
 
@@ -20,10 +21,9 @@ internal sealed class IndependentFollowerInteractionController : IDisposable
         "Lamb.UI.FollowerInteractionWheel.UIFollowerInteractionWheelOverlayController";
     private const string ConversationTypeName = "MMTools.MMConversation";
     private const string InteractorTypeName = "Interactor";
-    private const float WheelScale = 0.72f;
     private const float DialogueScale = 0.86f;
-    private const float WheelVerticalOffsetPixels = 155.0f;
     private const float CleanupGraceSeconds = 0.75f;
+    private const int MaximumConcurrentLocalSessions = 2;
 
     private static readonly BindingFlags InstanceFlags =
         BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
@@ -80,12 +80,22 @@ internal sealed class IndependentFollowerInteractionController : IDisposable
     [ThreadStatic]
     private static int _localInteractionCallDepth;
 
+    /// <summary>
+    /// Depth of the stock MMConversation call currently executing on behalf of a local session.
+    /// Before 0.14.0 this was inferred by walking a fresh StackTrace on every suppressed global
+    /// side effect, which allocated frames inside hot callbacks. The prefix/postfix/finalizer pairs
+    /// that already wrap those calls now maintain the depth explicitly.
+    /// </summary>
+    [ThreadStatic]
+    private static int _localConversationCallDepth;
+
     private static IndependentFollowerInteractionController? _active;
 
     private readonly Harmony _harmony;
     private readonly ManualLogSource _log;
     private readonly PluginConfig _config;
     private readonly Dictionary<int, LocalSession> _sessions = new();
+    private readonly List<LocalSession> _sessionBuffer = new(4);
     private readonly List<MethodBase> _patchedMethods = new();
 
     private Type? _interactionType;
@@ -105,11 +115,11 @@ internal sealed class IndependentFollowerInteractionController : IDisposable
     private PropertyInfo? _navigatorOwnerProperty;
     private PropertyInfo? _navigatorInstanceProperty;
     private MethodInfo? _stateGetComponentMethod;
+    private MethodInfo? _interactionCloseMethod;
     private MethodInfo? _interactorStateCheckMethod;
     private FieldInfo? _interactorOwnerField;
     private FieldInfo? _interactorStateField;
     private bool _started;
-    private bool _warnedLayout;
     private LocalSession? _localConversationSession;
 
     internal IndependentFollowerInteractionController(
@@ -223,23 +233,37 @@ internal sealed class IndependentFollowerInteractionController : IDisposable
             return;
         }
 
-        LocalSession[] sessions = _sessions.Values.ToArray();
-        foreach (LocalSession session in sessions)
+        // Snapshot into a reusable buffer: EndSession mutates _sessions, and allocating a fresh
+        // array every frame was pure GC pressure for a collection that never exceeds two entries.
+        _sessionBuffer.Clear();
+        foreach (LocalSession candidate in _sessions.Values)
         {
+            _sessionBuffer.Add(candidate);
+        }
+
+        for (int index = 0; index < _sessionBuffer.Count; index++)
+        {
+            LocalSession session = _sessionBuffer[index];
+
+            if (!FollowerSceneGeneration.IsCurrent(session.Generation))
+            {
+                EndSession(session, FollowerSessionEndReason.SceneTransition, "stale-generation");
+                continue;
+            }
+
             if (!IsUnityObjectAlive(session.Interaction) ||
                 !IsUnityObjectAlive(session.Owner) ||
                 !IsUnityObjectAlive(session.Follower))
             {
-                EndSession(session, "destroyed-object");
+                EndSession(session, FollowerSessionEndReason.DestroyedObject, "destroyed-object");
                 continue;
             }
 
             KeepOwnerInput(session);
 
-            if (IsUnityObjectAlive(session.Wheel))
-            {
-                PositionWheel(session);
-            }
+            // The wheel transform is owned exclusively by FollowerInteractionWheelLayoutController,
+            // which applies it in Canvas.willRenderCanvases. The legacy per-Update writer used to
+            // compute a second pose here and have it overwritten in the same frame.
 
             if (ReferenceEquals(_localConversationSession, session))
             {
@@ -251,8 +275,143 @@ internal sealed class IndependentFollowerInteractionController : IDisposable
                 !IsUnityObjectAlive(session.Wheel) &&
                 !ReferenceEquals(_localConversationSession, session))
             {
-                EndSession(session, "close-grace-complete");
+                EndSession(session, FollowerSessionEndReason.CloseGrace, "close-grace-complete");
             }
+        }
+
+        _sessionBuffer.Clear();
+    }
+
+    /// <summary>Typed access for the sibling follower controllers; replaces field reflection.</summary>
+    internal static IndependentFollowerInteractionController? Active => _active;
+
+    internal Dictionary<int, LocalSession>.ValueCollection Sessions => _sessions.Values;
+
+    internal int SessionCount => _sessions.Count;
+
+    internal LocalSession? LocalConversationSession => _localConversationSession;
+
+    internal bool HasLocalConversation => _localConversationSession != null;
+
+    internal bool TryGetSessionByInteraction(object? interaction, [NotNullWhen(true)] out LocalSession? session)
+    {
+        session = null;
+        if (interaction == null)
+        {
+            return false;
+        }
+
+        return _sessions.TryGetValue(UnityLiveness.GetObjectId(interaction), out session);
+    }
+
+    internal LocalSession? FindSessionByWheel(object? wheel)
+    {
+        if (!UnityLiveness.IsAlive(wheel))
+        {
+            return null;
+        }
+
+        foreach (LocalSession candidate in _sessions.Values)
+        {
+            if (UnityLiveness.SameObject(candidate.Wheel, wheel))
+            {
+                return candidate;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Aborts every local session because the scene the sessions belong to is going away. Called by
+    /// <see cref="FollowerSceneTransitionController"/> while the stock objects are still valid.
+    /// </summary>
+    internal int AbortAllSessions(string reason)
+    {
+        if (_sessions.Count == 0)
+        {
+            return 0;
+        }
+
+        _sessionBuffer.Clear();
+        foreach (LocalSession candidate in _sessions.Values)
+        {
+            _sessionBuffer.Add(candidate);
+        }
+
+        int aborted = 0;
+        for (int index = 0; index < _sessionBuffer.Count; index++)
+        {
+            LocalSession session = _sessionBuffer[index];
+            if (session.Ended)
+            {
+                continue;
+            }
+
+            ReleaseFollowerInteractionState(session);
+            EndSession(session, FollowerSessionEndReason.SceneTransition, reason);
+            aborted++;
+        }
+
+        _sessionBuffer.Clear();
+        _sessions.Clear();
+        _localConversationSession = null;
+        _localInteractionCallDepth = 0;
+        _localConversationCallDepth = 0;
+        return aborted;
+    }
+
+    /// <summary>
+    /// Clears the stock interaction flag so the follower does not stay reserved after its session
+    /// is torn down. Destroying only the wheel leaves interaction_FollowerInteraction.Activated set,
+    /// which is what kept a follower locked after entering the church mid-interaction.
+    /// </summary>
+    private void ReleaseFollowerInteractionState(LocalSession session)
+    {
+        try
+        {
+            if (IsUnityObjectAlive(session.Interaction) &&
+                _interactionActivatedField != null &&
+                _interactionActivatedField.FieldType == typeof(bool))
+            {
+                _interactionActivatedField.SetValue(session.Interaction, false);
+            }
+        }
+        catch
+        {
+        }
+
+        TryInvokeStockClose(session);
+    }
+
+    /// <summary>
+    /// Runs the stock Close on the interaction while its objects are still valid, so the follower's
+    /// brain, animation and state machine leave the interaction through the original path instead
+    /// of being abandoned mid-flight.
+    /// </summary>
+    private void TryInvokeStockClose(LocalSession session)
+    {
+        if (!IsUnityObjectAlive(session.Interaction))
+        {
+            return;
+        }
+
+        try
+        {
+            _interactionCloseMethod ??= _interactionType?
+                .GetMethods(InstanceFlags)
+                .FirstOrDefault(method =>
+                    string.Equals(method.Name, "Close", StringComparison.Ordinal) &&
+                    method.GetParameters().Length == 0);
+
+            _interactionCloseMethod?.Invoke(session.Interaction, null);
+        }
+        catch (Exception exception)
+        {
+            _log.LogWarning(
+                "[BF-FOLLOWER-TRANSITION] STOCK_CLOSE_FAILED owner=" +
+                FormatUnityObject(session.Owner) +
+                " error=" + Sanitize(Unwrap(exception).Message));
         }
     }
 
@@ -333,16 +492,26 @@ internal sealed class IndependentFollowerInteractionController : IDisposable
             Patch(play, nameof(ConversationPlayPrefix), nameof(ConversationPlayPostfix), nameof(ConversationPlayFinalizer));
         }
 
+        // Prefix + postfix + finalizer, so the conversation scope depth stays balanced even when the
+        // stock body throws. The depth is what replaced the per-call StackTrace scan.
         MethodInfo? showNextLine = FindMethodInHierarchy(conversationType, "ShowNextLine", 1);
         if (showNextLine != null)
         {
-            Patch(showNextLine, nameof(ConversationFramePrefix), null, null);
+            Patch(
+                showNextLine,
+                nameof(ConversationFramePrefix),
+                nameof(ConversationFramePostfix),
+                nameof(ConversationFrameFinalizer));
         }
 
         MethodInfo? update = FindMethodInHierarchy(conversationType, "Update", 0);
         if (update != null)
         {
-            Patch(update, nameof(ConversationFramePrefix), null, null);
+            Patch(
+                update,
+                nameof(ConversationFramePrefix),
+                nameof(ConversationFramePostfix),
+                nameof(ConversationFrameFinalizer));
         }
 
         MethodInfo? doClose = FindMethodInHierarchy(conversationType, "DoClose", 3);
@@ -448,6 +617,17 @@ internal sealed class IndependentFollowerInteractionController : IDisposable
             return true;
         }
 
+        if (FollowerSceneTransitionController.InteractionsBlocked)
+        {
+            // A scene transition is in flight. Creating a session now would register objects that
+            // are about to be unloaded, which is exactly how a follower used to stay reserved.
+            OperationalLog.Detail(
+                active._log,
+                "[BF-FOLLOWER-TRANSITION] INTERACT_REFUSED reason=transition-in-flight " +
+                $"interaction={FormatUnityObject(__instance)}");
+            return true;
+        }
+
         if (active.TryGetDifferentActiveSession(__instance, out LocalSession? blockingSession))
         {
             active._log.LogInfo(
@@ -541,7 +721,7 @@ internal sealed class IndependentFollowerInteractionController : IDisposable
 
         active._log.LogInfo(
             $"[BF-FOLLOWER] GLOBAL_FALLBACK reason=level-up owner={FormatUnityObject(session.Owner)}");
-        active.EndSession(session, "level-up-fallback");
+        active.EndSession(session, FollowerSessionEndReason.LevelUpFallback, "level-up-fallback");
     }
 
     private static void FollowerClosePostfix(object __instance)
@@ -597,13 +777,11 @@ internal sealed class IndependentFollowerInteractionController : IDisposable
         session.Wheel = __instance;
         session.ClosingSince = 0.0f;
         session.LastActivityAt = Time.unscaledTime;
-        active.CaptureOriginalScale(session, __instance);
         active.KeepOwnerInput(session);
-        active.PositionWheel(session);
 
         active._log.LogInfo(
             $"[BF-FOLLOWER] WHEEL_LOCAL owner={FormatUnityObject(session.Owner)} " +
-            $"wheel={FormatUnityObject(__instance)} scale={WheelScale.ToString("0.##", CultureInfo.InvariantCulture)}");
+            $"wheel={FormatUnityObject(__instance)} layout=owner-layout-controller");
     }
 
     private static void WheelHidePostfix(object __instance)
@@ -640,6 +818,7 @@ internal sealed class IndependentFollowerInteractionController : IDisposable
         session.LocalConversation = true;
         session.ClosingSince = 0.0f;
         session.LastActivityAt = Time.unscaledTime;
+        _localConversationCallDepth++;
         __state = new ConversationCallState(session);
 
         active.KeepOwnerInput(session);
@@ -672,6 +851,8 @@ internal sealed class IndependentFollowerInteractionController : IDisposable
         }
 
         state.Completed = true;
+        _localConversationCallDepth = Math.Max(0, _localConversationCallDepth - 1);
+
         IndependentFollowerInteractionController? active = _active;
         if (active == null)
         {
@@ -690,16 +871,38 @@ internal sealed class IndependentFollowerInteractionController : IDisposable
         active.KeepConversationLocal(state.Session);
     }
 
-    private static void ConversationFramePrefix()
+    private static void ConversationFramePrefix(out bool __state)
     {
+        __state = false;
         IndependentFollowerInteractionController? active = _active;
         LocalSession? session = active?._localConversationSession;
-        if (active == null || session == null)
+        if (active == null || session == null || session.IsStale)
         {
             return;
         }
 
+        _localConversationCallDepth++;
+        __state = true;
         active.KeepConversationLocal(session);
+    }
+
+    private static void ConversationFramePostfix(bool __state)
+    {
+        LeaveConversationScope(__state);
+    }
+
+    private static Exception? ConversationFrameFinalizer(Exception? __exception, bool __state)
+    {
+        LeaveConversationScope(__state);
+        return __exception;
+    }
+
+    private static void LeaveConversationScope(bool entered)
+    {
+        if (entered)
+        {
+            _localConversationCallDepth = Math.Max(0, _localConversationCallDepth - 1);
+        }
     }
 
     private static void ConversationClosePostfix()
@@ -728,7 +931,11 @@ internal sealed class IndependentFollowerInteractionController : IDisposable
             return true;
         }
 
-        active._log.LogInfo(
+        // One line per method per window instead of one line per suppression. The volume used to
+        // scale with interaction count and dominated the operational log.
+        OperationalLog.Throttled(
+            active._log,
+            "suppress:" + (__originalMethod.DeclaringType?.Name ?? "?") + "." + __originalMethod.Name,
             $"[BF-FOLLOWER] SUPPRESS_GLOBAL method={FormatMethod(__originalMethod)}");
         return false;
     }
@@ -797,7 +1004,7 @@ internal sealed class IndependentFollowerInteractionController : IDisposable
     private bool TryCreateOrRefreshSession(
         object interaction,
         object[]? arguments,
-        out LocalSession? session,
+        [NotNullWhen(true)] out LocalSession? session,
         out string reason)
     {
         session = null;
@@ -970,25 +1177,69 @@ internal sealed class IndependentFollowerInteractionController : IDisposable
         }
     }
 
+    /// <summary>
+    /// The single concurrency guard. Two prefixes used to override this method with different
+    /// counting rules and only the higher Harmony priority one actually ran; the surviving rule is
+    /// now implemented directly here.
+    ///
+    /// Rule: at most two concurrent local sessions. A session that already lost its wheel and its
+    /// conversation and is only waiting for the close grace period does not occupy a slot.
+    /// </summary>
     private bool TryGetDifferentActiveSession(
         object interaction,
         out LocalSession? blockingSession)
     {
-        int interactionId = GetObjectId(interaction);
-        blockingSession = _sessions.Values.FirstOrDefault(session =>
-            session.InteractionId != interactionId &&
-            !session.GlobalFallback &&
-            IsUnityObjectAlive(session.Interaction));
+        blockingSession = null;
 
-        return blockingSession != null;
+        int interactionId = GetObjectId(interaction);
+        int blocking = 0;
+        int ignoredClosing = 0;
+        LocalSession? firstBlocking = null;
+
+        foreach (LocalSession session in _sessions.Values)
+        {
+            if (session.InteractionId == interactionId ||
+                session.IsStale ||
+                session.GlobalFallback ||
+                !IsUnityObjectAlive(session.Interaction))
+            {
+                continue;
+            }
+
+            if (!session.IsBlocking)
+            {
+                ignoredClosing++;
+                continue;
+            }
+
+            blocking++;
+            firstBlocking ??= session;
+        }
+
+        if (blocking < MaximumConcurrentLocalSessions)
+        {
+            if (ignoredClosing > 0)
+            {
+                OperationalLog.Detail(
+                    _log,
+                    "[BF-FOLLOWER] CLOSING_SESSION_IGNORED count=" +
+                    ignoredClosing.ToString(CultureInfo.InvariantCulture) +
+                    " blocking=" + blocking.ToString(CultureInfo.InvariantCulture));
+            }
+
+            return false;
+        }
+
+        blockingSession = firstBlocking;
+        return true;
     }
 
-    private bool TryGetSession(object interaction, out LocalSession? session)
+    private bool TryGetSession(object interaction, [NotNullWhen(true)] out LocalSession? session)
     {
         return _sessions.TryGetValue(GetObjectId(interaction), out session);
     }
 
-    private bool TryGetSessionForFollower(object? follower, out LocalSession? session)
+    private bool TryGetSessionForFollower(object? follower, [NotNullWhen(true)] out LocalSession? session)
     {
         session = null;
         if (!IsUnityObjectAlive(follower))
@@ -997,36 +1248,59 @@ internal sealed class IndependentFollowerInteractionController : IDisposable
         }
 
         int followerId = GetObjectId(follower!);
-        session = _sessions.Values.FirstOrDefault(candidate =>
-            candidate.FollowerId == followerId &&
-            !candidate.GlobalFallback);
+        foreach (LocalSession candidate in _sessions.Values)
+        {
+            if (candidate.FollowerId == followerId &&
+                !candidate.GlobalFallback &&
+                !candidate.IsStale)
+            {
+                session = candidate;
+                return true;
+            }
+        }
 
-        return session != null;
+        return false;
     }
 
-    private bool TryResolveOriginSession(out LocalSession? session)
+    /// <summary>
+    /// Resolves which local session originated the stock call currently running. The radial
+    /// controller injects the precise session when it knows it; this is the fallback used while an
+    /// interaction call is on the stack. Without an active local scope the method fails closed so a
+    /// conversation started by unrelated stock code is never adopted as local.
+    /// </summary>
+    private bool TryResolveOriginSession([NotNullWhen(true)] out LocalSession? session)
     {
         session = null;
-        if (_sessions.Count == 0)
+        if (_sessions.Count == 0 || _localInteractionCallDepth <= 0)
         {
             return false;
         }
 
-        if (_localInteractionCallDepth > 0)
+        foreach (LocalSession candidate in _sessions.Values)
         {
-            session = _sessions.Values.FirstOrDefault(candidate => !candidate.GlobalFallback);
-            return session != null;
+            if (!candidate.GlobalFallback && !candidate.IsStale)
+            {
+                session = candidate;
+                return true;
+            }
         }
 
-        if (!StackContainsInteractionType())
-        {
-            return false;
-        }
-
-        session = _sessions.Values.FirstOrDefault(candidate => !candidate.GlobalFallback);
-        return session != null;
+        return false;
     }
 
+    /// <summary>
+    /// A global side effect is suppressed only while a local interaction or a local conversation is
+    /// actually executing on this thread.
+    ///
+    /// Until 0.13.1 this was decided by building a StackTrace and scanning up to 28 frames for the
+    /// interaction or conversation type. That ran inside every one of the fifteen patched global
+    /// entry points and allocated on each call. The same information is now carried by explicit
+    /// depth counters maintained by the prefix / postfix / finalizer triples that already wrap those
+    /// calls, so the decision is a pair of integer comparisons.
+    ///
+    /// The fail-closed property is preserved: with no active local scope nothing is suppressed and
+    /// the stock global behaviour runs untouched.
+    /// </summary>
     private bool ShouldSuppressGlobalSideEffect()
     {
         if (_sessions.Count == 0)
@@ -1034,53 +1308,22 @@ internal sealed class IndependentFollowerInteractionController : IDisposable
             return false;
         }
 
-        if (_localInteractionCallDepth > 0)
+        if (_localInteractionCallDepth <= 0 && _localConversationCallDepth <= 0)
         {
-            return _sessions.Values.Any(session => !session.GlobalFallback);
+            return false;
         }
 
-        if (_localConversationSession != null && StackContainsConversationType())
+        if (_localConversationCallDepth > 0 && _localConversationSession != null)
         {
-            return true;
+            return !_localConversationSession.IsStale;
         }
 
-        return StackContainsInteractionType() &&
-            _sessions.Values.Any(session => !session.GlobalFallback);
-    }
-
-    private bool StackContainsInteractionType()
-    {
-        return StackContainsTypeFragment(InteractionTypeName);
-    }
-
-    private bool StackContainsConversationType()
-    {
-        return StackContainsTypeFragment("MMConversation");
-    }
-
-    private static bool StackContainsTypeFragment(string fragment)
-    {
-        try
+        foreach (LocalSession session in _sessions.Values)
         {
-            StackFrame[]? frames = new StackTrace(skipFrames: 2, fNeedFileInfo: false).GetFrames();
-            if (frames == null)
+            if (!session.GlobalFallback && !session.IsStale)
             {
-                return false;
+                return true;
             }
-
-            int count = Math.Min(frames.Length, 28);
-            for (int index = 0; index < count; index++)
-            {
-                Type? declaringType = frames[index].GetMethod()?.DeclaringType;
-                string name = declaringType?.FullName ?? declaringType?.Name ?? string.Empty;
-                if (name.IndexOf(fragment, StringComparison.Ordinal) >= 0)
-                {
-                    return true;
-                }
-            }
-        }
-        catch
-        {
         }
 
         return false;
@@ -1116,10 +1359,8 @@ internal sealed class IndependentFollowerInteractionController : IDisposable
 
     private void ClearWheel(object wheel, string reason)
     {
-        LocalSession? session = _sessions.Values.FirstOrDefault(candidate =>
-            IsSameObject(candidate.Wheel, wheel));
-
-        if (session == null)
+        LocalSession? session = FindSessionByWheel(wheel);
+        if (session == null || session.Ended)
         {
             return;
         }
@@ -1135,7 +1376,7 @@ internal sealed class IndependentFollowerInteractionController : IDisposable
 
     private void KeepOwnerInput(LocalSession session)
     {
-        if (session.GlobalFallback)
+        if (session.GlobalFallback || session.IsStale)
         {
             return;
         }
@@ -1143,33 +1384,13 @@ internal sealed class IndependentFollowerInteractionController : IDisposable
         SetNavigatorOwner(session.Owner);
     }
 
+    /// <summary>
+    /// All navigator writes go through <see cref="NavigatorOwnershipCoordinator"/>, which refuses
+    /// destroyed, inactive or previous-generation owners instead of installing them blindly.
+    /// </summary>
     private void SetNavigatorOwner(object? owner)
     {
-        if (!IsUnityObjectAlive(owner))
-        {
-            return;
-        }
-
-        try
-        {
-            object? navigator = _navigatorInstanceProperty?.GetValue(null);
-            if (navigator == null)
-            {
-                return;
-            }
-
-            if (_navigatorOwnerProperty?.CanWrite == true)
-            {
-                _navigatorOwnerProperty.SetValue(navigator, owner);
-            }
-            else
-            {
-                _navigatorOwnerField?.SetValue(navigator, owner);
-            }
-        }
-        catch
-        {
-        }
+        NavigatorOwnershipCoordinator.SetOwner(owner);
     }
 
     private void KeepConversationLocal(LocalSession session)
@@ -1212,89 +1433,16 @@ internal sealed class IndependentFollowerInteractionController : IDisposable
         }
     }
 
-    private void CaptureOriginalScale(LocalSession session, object wheel)
-    {
-        try
-        {
-            object? transform = ReadMemberValue(wheel, "transform");
-            session.WheelTransform = transform;
-            session.OriginalWheelScale = transform == null
-                ? null
-                : ReadMemberValue(transform, "localScale");
-        }
-        catch
-        {
-        }
-    }
-
-    private void PositionWheel(LocalSession session)
-    {
-        try
-        {
-            object? wheelTransform = session.WheelTransform ??
-                (session.Wheel == null ? null : ReadMemberValue(session.Wheel, "transform"));
-
-            object? anchor = ReadMemberValue(session.Owner, "CameraBone") ??
-                ReadMemberValue(session.Owner, "transform");
-
-            object? worldPosition = anchor == null ? null : ReadMemberValue(anchor, "position");
-            if (wheelTransform == null || worldPosition == null)
-            {
-                return;
-            }
-
-            object? camera = ResolveMainCamera();
-            object? screenPoint = camera == null
-                ? null
-                : InvokeCompatible(camera, "WorldToScreenPoint", worldPosition);
-
-            if (screenPoint == null)
-            {
-                return;
-            }
-
-            float x = ReadFloatMember(screenPoint, "x");
-            float y = ReadFloatMember(screenPoint, "y") + WheelVerticalOffsetPixels;
-            float z = ReadFloatMember(screenPoint, "z");
-
-            ResolveScreenBounds(out float width, out float height);
-            if (width > 0.0f && height > 0.0f)
-            {
-                x = Math.Max(210.0f, Math.Min(width - 210.0f, x));
-                y = Math.Max(190.0f, Math.Min(height - 160.0f, y));
-            }
-
-            SetVector3Member(wheelTransform, "position", x, y, z);
-            SetVector3Member(wheelTransform, "localScale", WheelScale, WheelScale, 1.0f);
-            _warnedLayout = false;
-        }
-        catch (Exception exception)
-        {
-            if (!_warnedLayout)
-            {
-                _warnedLayout = true;
-                _log.LogWarning(
-                    $"[BF-FOLLOWER] WHEEL_LAYOUT_FAILED error={Sanitize(Unwrap(exception).Message)} " +
-                    "fallback=original-position");
-            }
-        }
-    }
-
+    // The wheel transform used to have two writers: this controller wrote a screen-space pose with
+    // scale 0.72 from Update, and FollowerInteractionWheelLayoutController wrote a canvas-space pose
+    // with scale 0.56 from Canvas.willRenderCanvases. The second always won, so the first was pure
+    // per-frame waste (reflection, camera projection and two transform writes). The layout
+    // controller is now the sole authority for wheel position and scale, and
+    // FollowerWheelCloseLayoutRetentionController is the sole authority for hiding and restoring it.
     private void RestoreVisualScale(LocalSession session)
     {
-        try
-        {
-            if (session.WheelTransform != null && session.OriginalWheelScale != null)
-            {
-                SetMemberValue(session.WheelTransform, "localScale", session.OriginalWheelScale);
-            }
-        }
-        catch
-        {
-        }
-
-        session.WheelTransform = null;
-        session.OriginalWheelScale = null;
+        // Intentionally empty: scale capture and restoration belong to the close-retention
+        // controller, which owns the pooled wheel's visual state across its whole hide lifecycle.
     }
 
     private object? ResolvePlayerFromState(object? state)
@@ -1430,9 +1578,24 @@ internal sealed class IndependentFollowerInteractionController : IDisposable
         }
     }
 
-    private void EndSession(LocalSession session, string reason)
+    /// <summary>
+    /// Single, idempotent session exit. Every path (cancel, command, conversation close, modal
+    /// release, wheel inactive, destroyed follower or owner, timeout, scene change, dispose) funnels
+    /// through here, and a session that already ended is a no-op instead of touching state that now
+    /// belongs to a newer session.
+    /// </summary>
+    private void EndSession(LocalSession session, FollowerSessionEndReason reason, string detail)
     {
+        if (session.Ended)
+        {
+            return;
+        }
+
+        session.Ended = true;
+
         RestoreVisualScale(session);
+        session.Wheel = null;
+        session.LocalConversation = false;
 
         if (ReferenceEquals(_localConversationSession, session))
         {
@@ -1443,7 +1606,8 @@ internal sealed class IndependentFollowerInteractionController : IDisposable
 
         _log.LogInfo(
             $"[BF-FOLLOWER] LOCAL_END owner={FormatUnityObject(session.Owner)} " +
-            $"follower={FormatUnityObject(session.Follower)} reason={Sanitize(reason)}");
+            $"follower={FormatUnityObject(session.Follower)} reason={Sanitize(detail)} " +
+            $"kind={reason} generation={session.Generation.ToString(CultureInfo.InvariantCulture)}");
     }
 
     private static string ReadFirstCommandName(object[]? arguments)
@@ -1562,15 +1726,17 @@ internal sealed class IndependentFollowerInteractionController : IDisposable
             typeof(UnityEngine.Object).Assembly.GetType("UnityEngine.Vector3") ??
             throw new InvalidOperationException("UnityEngine.Vector3 not found.");
 
-        object? vector = Activator.CreateInstance(vectorType, x, y, z);
+        object? vector = Activator.CreateInstance(vectorType, x, y, z) ??
+            Activator.CreateInstance(vectorType);
+
         if (vector == null)
         {
-            vector = Activator.CreateInstance(vectorType);
-            SetMemberValue(vector!, "x", x);
-            SetMemberValue(vector!, "y", y);
-            SetMemberValue(vector!, "z", z);
+            return;
         }
 
+        SetMemberValue(vector, "x", x);
+        SetMemberValue(vector, "y", y);
+        SetMemberValue(vector, "z", z);
         SetMemberValue(instance, memberName, vector);
     }
 
@@ -1711,46 +1877,6 @@ internal sealed class IndependentFollowerInteractionController : IDisposable
         return string.IsNullOrWhiteSpace(value)
             ? "<empty>"
             : value.Replace('\r', ' ').Replace('\n', ' ').Replace('|', '/');
-    }
-
-    private sealed class LocalSession
-    {
-        internal LocalSession(
-            int interactionId,
-            object interaction,
-            int ownerId,
-            object owner,
-            int followerId,
-            object follower,
-            string taskType,
-            float startedAt)
-        {
-            InteractionId = interactionId;
-            Interaction = interaction;
-            OwnerId = ownerId;
-            Owner = owner;
-            FollowerId = followerId;
-            Follower = follower;
-            TaskType = taskType;
-            StartedAt = startedAt;
-            LastActivityAt = startedAt;
-        }
-
-        internal int InteractionId { get; }
-        internal object Interaction { get; }
-        internal int OwnerId { get; }
-        internal object Owner { get; }
-        internal int FollowerId { get; }
-        internal object Follower { get; }
-        internal string TaskType { get; }
-        internal float StartedAt { get; }
-        internal float LastActivityAt { get; set; }
-        internal float ClosingSince { get; set; }
-        internal bool LocalConversation { get; set; }
-        internal bool GlobalFallback { get; set; }
-        internal object? Wheel { get; set; }
-        internal object? WheelTransform { get; set; }
-        internal object? OriginalWheelScale { get; set; }
     }
 
     private sealed class InteractionCallState

@@ -336,7 +336,7 @@ internal sealed class FollowerGlobalModalOwnershipController : IDisposable
             return;
         }
 
-        PinNavigatorOwner(_activeModalOwner);
+        PinNavigatorOwnerValidated(_activeModalOwner);
 
         if (_activeModalKind == GlobalModalKind.FollowerSummary &&
             _activeModalInstance == null)
@@ -467,7 +467,7 @@ internal sealed class FollowerGlobalModalOwnershipController : IDisposable
         if (IsSummaryCommand(__args.Length > 0 ? __args[0] : null))
         {
             int released = active.CancelOtherWheels(session);
-            active.PinNavigatorOwner(ReadMemberValue(session, "Owner"));
+            active.PinNavigatorOwnerValidated(ReadMemberValue(session, "Owner"));
             active._log.LogInfo(
                 "[BF-FOLLOWER-MODAL] PREPARED kind=follower-summary origin=" +
                 FormatOwner(session) +
@@ -728,10 +728,25 @@ internal sealed class FollowerGlobalModalOwnershipController : IDisposable
 
     private void PinActiveModalOwner()
     {
-        PinNavigatorOwner(_activeModalOwner);
+        PinNavigatorOwnerValidated(_activeModalOwner);
     }
 
-    private void PinNavigatorOwner(object? owner)
+    /// <summary>
+    /// Pins the navigator to the modal originator through the coordinator, which validates the
+    /// owner and is the only place in the mod allowed to write navigator ownership.
+    /// </summary>
+    private void PinNavigatorOwnerValidated(object? owner)
+    {
+        if (!NavigatorOwnershipCoordinator.Pin(owner))
+        {
+            OperationalLog.Detail(
+                _log,
+                "[BF-FOLLOWER-MODAL] PIN_SKIPPED reason=owner-not-installable owner=" +
+                FormatUnityObject(owner));
+        }
+    }
+
+    private void PinNavigatorOwnerLegacy(object? owner)
     {
         if (!IsUnityObjectAlive(owner))
         {
@@ -762,6 +777,33 @@ internal sealed class FollowerGlobalModalOwnershipController : IDisposable
                 FormatKind(_activeModalKind) +
                 " error=" + Sanitize(Unwrap(exception).Message));
         }
+    }
+
+    /// <summary>
+    /// Hard release used at a scene boundary. Any global interface still attributed to a session
+    /// from the outgoing scene is dropped, and the navigator pin is handed back to the stock owner
+    /// rather than left pointing at a player that is about to be destroyed.
+    /// </summary>
+    internal int ReleaseForSceneTransition()
+    {
+        int released = 0;
+
+        if (_activeModalSession != null)
+        {
+            released++;
+            ReleaseActiveModal("scene-transition");
+        }
+
+        ClearPendingModal();
+        _activeModalInstance = null;
+        _activeModalOwner = null;
+        _activeModalKind = GlobalModalKind.None;
+        _missingSessionTicks = 0;
+        _captureRetryTicks = 0;
+        _lastCancelTimestampByWheel.Clear();
+
+        NavigatorOwnershipCoordinator.ReleasePin(null);
+        return released;
     }
 
     private void ReleaseActiveModal(

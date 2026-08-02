@@ -39,8 +39,33 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      - name: Compile focused diagnostics and gameplay controllers
+      - name: Compile plugin entry point, configuration, camera and gameplay controllers
         run: dotnet build tools/InteractionRecorderSyntaxCheck/InteractionRecorderSyntaxCheck.csproj --configuration Release
+
+      - name: Run session lifecycle smoke tests
+        run: dotnet run --project tools/InteractionRecorderSyntaxCheck/InteractionRecorderSyntaxCheck.csproj --configuration Release --no-build
+
+      - name: Verify plugin version is synchronized
+        shell: pwsh
+        run: |
+          $pluginSource = Get-Content -LiteralPath 'src\COTLMP.BaseFreedom\Plugin.cs' -Raw
+          $projectSource = Get-Content -LiteralPath 'src\COTLMP.BaseFreedom\COTLMP.BaseFreedom.csproj' -Raw
+
+          if ($pluginSource -notmatch 'PluginVersion\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"') {
+            throw 'Could not read PluginVersion from Plugin.cs.'
+          }
+          $pluginVersion = $Matches[1]
+
+          if ($projectSource -notmatch '<Version>([0-9]+\.[0-9]+\.[0-9]+)</Version>') {
+            throw 'Could not read Version from COTLMP.BaseFreedom.csproj.'
+          }
+          $projectVersion = $Matches[1]
+
+          if ($pluginVersion -ne $projectVersion) {
+            throw "Version mismatch: Plugin.cs is $pluginVersion but the csproj is $projectVersion."
+          }
+
+          Write-Host "Plugin version synchronized: $pluginVersion"
 
       - name: Build metadata extractor
         run: dotnet build tools/GameKnowledgeExtractor/GameKnowledgeExtractor.csproj --configuration Release
@@ -115,4 +140,7 @@ jobs:
           }
           if ($pluginConfig -notmatch 'config\.Bind\("Independent Follower Interactions",\s*"Enabled",\s*false') {
             throw 'Independent follower interactions must remain disabled by default until local validation.'
+          }
+          if ($pluginConfig -notmatch 'config\.Bind\("Logging",\s*"VerboseOperationalLogging",\s*false') {
+            throw 'Verbose operational logging must remain disabled by default.'
           }

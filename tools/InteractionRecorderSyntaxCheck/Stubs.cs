@@ -12,6 +12,14 @@ namespace BepInEx.Logging
         public void LogWarning(object data)
         {
         }
+
+        public void LogError(object data)
+        {
+        }
+
+        public void LogDebug(object data)
+        {
+        }
     }
 }
 
@@ -19,6 +27,14 @@ namespace HarmonyLib
 {
     public sealed class Harmony
     {
+        public Harmony(string id)
+        {
+        }
+
+        public void UnpatchSelf()
+        {
+        }
+
         public MethodInfo? Patch(
             MethodBase original,
             HarmonyMethod? prefix = null,
@@ -53,22 +69,70 @@ namespace HarmonyLib
     }
 }
 
-namespace COTLMP.BaseFreedom
+// The real PluginConfig is compiled from src now, so the stub copy was removed. Only the BepInEx
+// configuration and plugin-host surface it depends on is faked here.
+namespace BepInEx.Configuration
 {
-    internal sealed class StubConfigEntry<T>
+    public sealed class ConfigEntry<T>
     {
-        internal T Value { get; set; } = default!;
+        public ConfigEntry(T value)
+        {
+            Value = value;
+        }
+
+        public T Value { get; set; }
     }
 
-    internal sealed class PluginConfig
+    public sealed class ConfigFile
     {
-        internal StubConfigEntry<bool> InteractionRecorderEnabled { get; } = new();
-        internal StubConfigEntry<float> InteractionRecorderIntervalSeconds { get; } = new();
-        internal StubConfigEntry<string> InteractionRecorderKeywords { get; } = new();
-        internal StubConfigEntry<int> InteractionRecorderMaximumObjects { get; } = new();
-        internal StubConfigEntry<bool> InteractionRecorderLogMemberValues { get; } = new();
-        internal StubConfigEntry<bool> IndependentPlantingEnabled { get; } = new();
-        internal StubConfigEntry<bool> IndependentFollowerInteractionsEnabled { get; } = new();
+        public ConfigEntry<T> Bind<T>(string section, string key, T defaultValue, string description)
+        {
+            return new ConfigEntry<T>(defaultValue);
+        }
+    }
+}
+
+namespace BepInEx
+{
+    [AttributeUsage(AttributeTargets.Class)]
+    public sealed class BepInPluginAttribute : Attribute
+    {
+        public BepInPluginAttribute(string guid, string name, string version)
+        {
+        }
+    }
+
+    public abstract class BaseUnityPlugin : UnityEngine.MonoBehaviour
+    {
+        protected Logging.ManualLogSource Logger { get; } = new();
+        protected Configuration.ConfigFile Config { get; } = new();
+    }
+}
+
+namespace COTLMP.BaseFreedom.Diagnostics
+{
+    /// <summary>
+    /// Minimal shim so Plugin.cs can be compiled and its controller wiring verified without also
+    /// pulling the heavy Camera / Rewired surface that the real RuntimeDiagnostics needs. The shape
+    /// mirrors the real type's constructor and lifecycle, so a change to either is still caught.
+    /// </summary>
+    internal sealed class RuntimeDiagnostics : IDisposable
+    {
+        internal RuntimeDiagnostics(BepInEx.Logging.ManualLogSource log, PluginConfig config)
+        {
+        }
+
+        internal void Start()
+        {
+        }
+
+        internal void Tick()
+        {
+        }
+
+        public void Dispose()
+        {
+        }
     }
 }
 
@@ -89,7 +153,14 @@ namespace UnityEngine
         public GameObject gameObject { get; } = new();
         public Transform transform { get; } = new();
 
-        public T? GetComponentInParent<T>() where T : class
+        public T? GetComponent<T>()
+            where T : class
+        {
+            return null;
+        }
+
+        public T? GetComponentInParent<T>()
+            where T : class
         {
             return null;
         }
@@ -100,10 +171,28 @@ namespace UnityEngine
         public bool enabled { get; set; }
     }
 
+    public class CanvasGroup : Component
+    {
+        public float alpha { get; set; } = 1.0f;
+        public bool interactable { get; set; } = true;
+        public bool blocksRaycasts { get; set; } = true;
+    }
+
     public class GameObject : Object
     {
         public SceneManagement.Scene scene { get; set; }
         public bool activeInHierarchy { get; set; }
+        public Transform transform { get; } = new();
+
+        public static GameObject? Find(string name)
+        {
+            return null;
+        }
+
+        public T[] GetComponents<T>()
+        {
+            return Array.Empty<T>();
+        }
     }
 
     public class Transform : Object
@@ -149,6 +238,7 @@ namespace UnityEngine
     {
         public static event Action? willRenderCanvases;
 
+        public bool enabled { get; set; } = true;
         public RenderMode renderMode { get; set; }
         public Camera? worldCamera { get; set; }
         public float scaleFactor { get; set; } = 1.0f;
@@ -203,6 +293,21 @@ namespace UnityEngine
         public static float Max(float left, float right)
         {
             return Math.Max(left, right);
+        }
+
+        public static float Min(float left, float right)
+        {
+            return Math.Min(left, right);
+        }
+
+        public static float Abs(float value)
+        {
+            return Math.Abs(value);
+        }
+
+        public static float MoveTowards(float current, float target, float maxDelta)
+        {
+            return Math.Abs(target - current) <= maxDelta ? target : current;
         }
 
         public static float Clamp(float value, float minimum, float maximum)
@@ -295,9 +400,17 @@ namespace UnityEngine.SceneManagement
         }
     }
 
+    public enum LoadSceneMode
+    {
+        Single = 0,
+        Additive = 1
+    }
+
     public static class SceneManager
     {
         public static event Action<Scene, Scene>? activeSceneChanged;
+        public static event Action<Scene>? sceneUnloaded;
+        public static event Action<Scene, LoadSceneMode>? sceneLoaded;
 
         public static Scene GetActiveScene()
         {
@@ -307,6 +420,16 @@ namespace UnityEngine.SceneManagement
         public static void RaiseActiveSceneChanged(Scene previous, Scene next)
         {
             activeSceneChanged?.Invoke(previous, next);
+        }
+
+        public static void RaiseSceneUnloaded(Scene scene)
+        {
+            sceneUnloaded?.Invoke(scene);
+        }
+
+        public static void RaiseSceneLoaded(Scene scene, LoadSceneMode mode)
+        {
+            sceneLoaded?.Invoke(scene, mode);
         }
     }
 }

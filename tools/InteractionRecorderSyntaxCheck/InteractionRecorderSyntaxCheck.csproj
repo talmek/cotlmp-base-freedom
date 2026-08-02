@@ -4,9 +4,29 @@
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
+    <!-- Executable so the pure-logic smoke tests in SmokeTests.cs can be run by CI. -->
+    <OutputType>Exe</OutputType>
+    <StartupObject>COTLMP.BaseFreedom.SmokeTests.Program</StartupObject>
   </PropertyGroup>
 
   <ItemGroup>
+    <!--
+      Entry point, configuration and camera are compiled here too. Before 0.14.0 they were listed in
+      the workflow's path filter but never actually built, so a controller that was declared and not
+      instantiated, a wrong Awake ordering, a broken Dispose or a camera regression all passed CI.
+    -->
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Plugin.cs" Link="Plugin.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\PluginConfig.cs" Link="PluginConfig.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\RuntimeEnvironmentValidator.cs" Link="RuntimeEnvironmentValidator.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Camera\BaseCameraZoomController.cs" Link="BaseCameraZoomController.cs" />
+    <!--
+      RuntimeDiagnostics, FocusedRuntimeDiagnostics and DiagnosticTypeCatalog are deliberately left
+      out: compiling them would require a near-complete Camera / GameObject / Rewired stub surface,
+      and they are opt-in diagnostic paths that are disabled by default. Keeping them out is what
+      stops the stubs from turning into a copy of the game.
+    -->
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerSessionRuntime.cs" Link="FollowerSessionRuntime.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerSceneTransitionController.cs" Link="FollowerSceneTransitionController.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Diagnostics\InteractionRecorder.cs" Link="InteractionRecorder.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Diagnostics\TargetedMethodTracer.cs" Link="TargetedMethodTracer.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Planting\IndependentPlantingController.cs" Link="IndependentPlantingController.cs" />

@@ -295,9 +295,10 @@ internal sealed class FollowerConversationSerializationController : IDisposable
         }
 
         object? radial = _radialActiveField?.GetValue(null);
-        if (radial != null && _radialPendingSessionField?.GetValue(radial) == null)
+        FieldInfo? pendingField = _radialPendingSessionField;
+        if (radial != null && pendingField != null && pendingField.GetValue(radial) == null)
         {
-            _radialPendingSessionField.SetValue(radial, session);
+            pendingField.SetValue(radial, session);
         }
     }
 

@@ -14,7 +14,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "com.kauay.cotlmp.basefreedom";
     public const string PluginName = "COTLMP Base Freedom";
-    public const string PluginVersion = "0.13.1";
+    public const string PluginVersion = "0.14.0";
 
     internal static ManualLogSource Log { get; private set; } = null!;
     internal static PluginConfig Settings { get; private set; } = null!;
@@ -33,16 +33,20 @@ public sealed class Plugin : BaseUnityPlugin
     private FollowerGlobalModalOwnershipController? _followerGlobalModalOwnershipController;
     private FollowerInteractionWheelLayoutController? _followerInteractionWheelLayoutController;
     private FollowerWheelCloseLayoutRetentionController? _followerWheelCloseLayoutRetentionController;
+    private FollowerSceneTransitionController? _followerSceneTransitionController;
     private BaseCameraZoomController? _baseCameraZoomController;
 
     private void Awake()
     {
         Log = Logger;
         Settings = PluginConfig.Bind(Config);
+        OperationalLog.Bind(Settings);
         Log.LogInfo($"Carregando {PluginName} v{PluginVersion}.");
         RuntimeEnvironmentValidator.Validate(Log);
         _harmony = new Harmony(PluginGuid);
-        _harmony.PatchAll(typeof(Plugin).Assembly);
+        // Every patch in this assembly is applied imperatively by its owning controller, so there
+        // are no [HarmonyPatch] attributes for PatchAll to discover. The call was a no-op and has
+        // been removed; reintroduce it only alongside actual declarative patches.
         _baseCameraZoomController = new BaseCameraZoomController(Log, Settings);
 
         if (Settings.IndependentPlantingEnabled.Value)
@@ -57,6 +61,9 @@ public sealed class Plugin : BaseUnityPlugin
 
         if (Settings.IndependentFollowerInteractionsEnabled.Value)
         {
+            // Bound first: every controller that writes navigator ownership routes through the
+            // coordinator, and the coordinator must know the game contract before they start.
+            NavigatorOwnershipCoordinator.Bind(Log);
             FollowerRoutineScopeConfigurator.Configure(_harmony, Log);
             _followerInteractionRuntimeController = new FollowerInteractionRuntimeController(_harmony, Log);
             _followerInteractionRuntimeController.Start();
@@ -73,6 +80,17 @@ public sealed class Plugin : BaseUnityPlugin
             _followerInteractionWheelLayoutController.Start();
             _followerWheelCloseLayoutRetentionController = new FollowerWheelCloseLayoutRetentionController(_harmony, Log, Settings);
             _followerWheelCloseLayoutRetentionController.Start();
+
+            // Started last so it can hold direct references to every controller it must tear down
+            // when the game changes scene.
+            _followerSceneTransitionController = new FollowerSceneTransitionController(_harmony, Log, Settings);
+            _followerSceneTransitionController.Bind(
+                _independentFollowerInteractionController,
+                _followerInteractionRadialIsolationController,
+                _followerGlobalModalOwnershipController,
+                _followerWheelCloseLayoutRetentionController,
+                _followerInteractionWheelLayoutController);
+            _followerSceneTransitionController.Start();
         }
 
         if (Settings.DiagnosticsEnabled.Value)
@@ -94,6 +112,9 @@ public sealed class Plugin : BaseUnityPlugin
 
     private void Update()
     {
+        // First in the frame: a transition detected here must invalidate sessions before any other
+        // controller reads them.
+        _followerSceneTransitionController?.Tick();
         _runtimeDiagnostics?.Tick();
         _interactionRecorder?.Tick();
         _independentPlantingController?.Tick();
@@ -118,6 +139,8 @@ public sealed class Plugin : BaseUnityPlugin
         {
             _baseCameraZoomController?.Dispose();
             _baseCameraZoomController = null;
+            _followerSceneTransitionController?.Dispose();
+            _followerSceneTransitionController = null;
             _followerWheelCloseLayoutRetentionController?.Dispose();
             _followerWheelCloseLayoutRetentionController = null;
             _followerInteractionWheelLayoutController?.Dispose();
@@ -144,6 +167,8 @@ public sealed class Plugin : BaseUnityPlugin
             _interactionRecorder = null;
             _runtimeDiagnostics?.Dispose();
             _runtimeDiagnostics = null;
+            NavigatorOwnershipCoordinator.Unbind();
+            OperationalLog.Clear();
             _harmony?.UnpatchSelf();
             Log.LogInfo($"{PluginName} descarregado.");
         }

@@ -51,9 +51,6 @@ internal sealed class FollowerInteractionRadialIsolationController : IDisposable
     private readonly List<WheelSessionView> _wheelSessions = new(MaximumConcurrentWheels);
     private readonly List<FieldInfo> _loopWheelFields = new();
 
-    private FieldInfo? _interactionControllerActiveField;
-    private FieldInfo? _interactionSessionsField;
-    private MethodInfo? _differentSessionGuardMethod;
     private MethodInfo? _originResolverMethod;
 
     private Type? _wheelType;
@@ -74,7 +71,6 @@ internal sealed class FollowerInteractionRadialIsolationController : IDisposable
     private bool _started;
     private bool _dualWheelMode;
     private bool _serializingModal;
-    private bool _warnedSessionContract;
     private bool _warnedInputContract;
     private bool _warnedScopeFailure;
 
@@ -95,12 +91,10 @@ internal sealed class FollowerInteractionRadialIsolationController : IDisposable
             return;
         }
 
+        // Sessions are now read through typed internal members. Only TryResolveOriginSession is
+        // still patched, because it must inject the precise origin session into a stock call that
+        // is already in flight; there is no non-patch equivalent for that.
         Type interactionControllerType = typeof(IndependentFollowerInteractionController);
-        _interactionControllerActiveField = interactionControllerType.GetField("_active", StaticFlags);
-        _interactionSessionsField = interactionControllerType.GetField("_sessions", InstanceFlags);
-        _differentSessionGuardMethod = interactionControllerType.GetMethod(
-            "TryGetDifferentActiveSession",
-            InstanceFlags);
         _originResolverMethod = interactionControllerType.GetMethod(
             "TryResolveOriginSession",
             InstanceFlags);
@@ -148,10 +142,7 @@ internal sealed class FollowerInteractionRadialIsolationController : IDisposable
             _navigatorUpdateMethod = FindMethodInHierarchy(navigatorType, "Update", 0);
         }
 
-        if (_interactionControllerActiveField == null ||
-            _interactionSessionsField == null ||
-            _differentSessionGuardMethod == null ||
-            _originResolverMethod == null ||
+        if (_originResolverMethod == null ||
             _wheelType == null ||
             _wheelUpdateMethod == null ||
             _wheelLoopMoveNextMethod == null ||
@@ -168,11 +159,6 @@ internal sealed class FollowerInteractionRadialIsolationController : IDisposable
 
         _active = this;
 
-        bool guardPatched = Patch(
-            _differentSessionGuardMethod,
-            nameof(AllowSecondLocalSessionPrefix),
-            null,
-            null);
         bool originPatched = Patch(
             _originResolverMethod,
             nameof(ResolveOriginSessionPrefix),
@@ -196,8 +182,7 @@ internal sealed class FollowerInteractionRadialIsolationController : IDisposable
 
         PatchCommandOriginAndModalEntryPoints();
 
-        _started = guardPatched &&
-            originPatched &&
+        _started = originPatched &&
             updatePatched &&
             loopPatched &&
             navigatorPatched;
@@ -262,6 +247,19 @@ internal sealed class FollowerInteractionRadialIsolationController : IDisposable
                 scope.Restore();
             }
         }
+    }
+
+    /// <summary>
+    /// Drops all cached wheel views, the pending command origin and any open execution scope. Every
+    /// one of these holds a reference to an object from the outgoing scene.
+    /// </summary>
+    internal void ReleaseForSceneTransition()
+    {
+        _dualWheelMode = false;
+        _wheelSessions.Clear();
+        _pendingCommandSession = null;
+        _currentExecutionSession = null;
+        _serializingModal = false;
     }
 
     public void Dispose()
@@ -350,33 +348,10 @@ internal sealed class FollowerInteractionRadialIsolationController : IDisposable
         }
     }
 
-    private static bool AllowSecondLocalSessionPrefix(
-        object[] __args,
-        ref bool __result)
-    {
-        FollowerInteractionRadialIsolationController? active = _active;
-        if (active == null ||
-            !active._started ||
-            !active._config.IndependentFollowerInteractionsEnabled.Value)
-        {
-            return true;
-        }
-
-        object? requestedInteraction = __args.Length > 0 ? __args[0] : null;
-        int activeOtherSessions = active.CountActiveLocalSessions(requestedInteraction);
-        if (activeOtherSessions >= MaximumConcurrentWheels)
-        {
-            return true;
-        }
-
-        if (__args.Length > 1)
-        {
-            __args[1] = null;
-        }
-
-        __result = false;
-        return false;
-    }
+    // The second-session guard used to be patched here as well. Two prefixes with different
+    // counting rules targeted the same method and only the higher priority one ever ran. The rule
+    // now lives in IndependentFollowerInteractionController.TryGetDifferentActiveSession itself, so
+    // behaviour no longer depends on Harmony priority ordering between Base Freedom patches.
 
     private static bool ResolveOriginSessionPrefix(
         object[] __args,
@@ -510,23 +485,22 @@ internal sealed class FollowerInteractionRadialIsolationController : IDisposable
 
         try
         {
-            object? navigator = _navigatorInstanceProperty?.GetValue(null);
-            if (navigator == null)
+            // Ownership scoping is delegated to the coordinator, which validates the owner before
+            // installing it and validates the captured value again before restoring it.
+            NavigatorScope navigatorScope = NavigatorOwnershipCoordinator.EnterScope(session.Owner);
+            if (!navigatorScope.Active)
             {
+                // Fail-closed: leave the stock global owner alone rather than guessing.
                 return ExecutionScope.Inactive;
             }
 
-            object? previousOwner = ReadNavigatorOwner(navigator);
             object? previousSession = _currentExecutionSession;
-
-            SetNavigatorOwnerDirect(navigator, session.Owner);
             _currentExecutionSession = session.Session;
             _warnedScopeFailure = false;
 
             return new ExecutionScope(
                 this,
-                navigator,
-                previousOwner,
+                navigatorScope,
                 previousSession,
                 active: true);
         }
@@ -551,10 +525,7 @@ internal sealed class FollowerInteractionRadialIsolationController : IDisposable
         try
         {
             _currentExecutionSession = scope.PreviousSession;
-            if (scope.Navigator != null)
-            {
-                SetNavigatorOwnerDirect(scope.Navigator, scope.PreviousOwner);
-            }
+            NavigatorOwnershipCoordinator.RestoreScope(scope.NavigatorScope);
         }
         catch
         {
@@ -605,57 +576,61 @@ internal sealed class FollowerInteractionRadialIsolationController : IDisposable
         return null;
     }
 
+    /// <summary>
+    /// Rebuilds the per-frame view of the active wheels. Reads the interaction controller through
+    /// typed internal members rather than reflected private fields, so a rename is now a compile
+    /// error instead of a silent runtime downgrade.
+    /// </summary>
     private void CollectWheelSessions()
     {
         _wheelSessions.Clear();
 
-        object? controller = _interactionControllerActiveField?.GetValue(null);
-        object? sessionsObject = controller == null
-            ? null
-            : _interactionSessionsField?.GetValue(controller);
-        if (sessionsObject == null)
+        IndependentFollowerInteractionController? controller =
+            IndependentFollowerInteractionController.Active;
+        if (controller == null)
         {
+            _pendingCommandSession = null;
             return;
         }
 
-        foreach (object? session in EnumerateSessionValues(sessionsObject))
+        bool pendingStillRegistered = false;
+
+        foreach (FollowerLocalSession session in controller.Sessions)
         {
-            if (session == null || ReadMemberValue(session, "GlobalFallback") is true)
+            if (ReferenceEquals(session, _pendingCommandSession))
+            {
+                pendingStillRegistered = true;
+            }
+
+            if (session.GlobalFallback || session.IsStale)
             {
                 continue;
             }
 
-            object? owner = ReadMemberValue(session, "Owner");
-            object? wheel = ReadMemberValue(session, "Wheel");
-            object? interaction = ReadMemberValue(session, "Interaction");
-            if (!IsUnityObjectAlive(owner) ||
-                !IsUnityObjectAlive(wheel) ||
-                !IsUnityObjectAlive(interaction))
+            object owner = session.Owner;
+            object? wheel = session.Wheel;
+            object interaction = session.Interaction;
+
+            if (!UnityLiveness.IsAlive(owner) ||
+                !UnityLiveness.IsActiveComponent(wheel) ||
+                !UnityLiveness.IsAlive(interaction))
             {
                 continue;
             }
 
-            if (wheel is Component component && !component.gameObject.activeInHierarchy)
+            if (_wheelSessions.Count < MaximumConcurrentWheels)
             {
-                continue;
-            }
-
-            _wheelSessions.Add(new WheelSessionView(
-                session,
-                owner!,
-                wheel!,
-                interaction!,
-                GetObjectId(owner),
-                GetObjectId(wheel)));
-
-            if (_wheelSessions.Count >= MaximumConcurrentWheels)
-            {
-                break;
+                _wheelSessions.Add(new WheelSessionView(
+                    session,
+                    owner,
+                    wheel!,
+                    interaction,
+                    UnityLiveness.GetObjectId(owner),
+                    UnityLiveness.GetObjectId(wheel)));
             }
         }
 
-        if (_pendingCommandSession != null &&
-            !SessionExistsInController(sessionsObject, _pendingCommandSession))
+        if (_pendingCommandSession != null && !pendingStillRegistered)
         {
             _pendingCommandSession = null;
         }
@@ -688,64 +663,17 @@ internal sealed class FollowerInteractionRadialIsolationController : IDisposable
         return false;
     }
 
-    private int CountActiveLocalSessions(object? excludedInteraction)
+    private FollowerLocalSession? FindSessionByInteraction(object interaction)
     {
-        object? controller = _interactionControllerActiveField?.GetValue(null);
-        object? sessionsObject = controller == null
-            ? null
-            : _interactionSessionsField?.GetValue(controller);
-        if (sessionsObject == null)
-        {
-            return 0;
-        }
-
-        int excludedId = GetObjectId(excludedInteraction);
-        int count = 0;
-        foreach (object? session in EnumerateSessionValues(sessionsObject))
-        {
-            if (session == null || ReadMemberValue(session, "GlobalFallback") is true)
-            {
-                continue;
-            }
-
-            object? interaction = ReadMemberValue(session, "Interaction");
-            if (!IsUnityObjectAlive(interaction) ||
-                (excludedId != 0 && GetObjectId(interaction) == excludedId))
-            {
-                continue;
-            }
-
-            count++;
-            if (count >= MaximumConcurrentWheels)
-            {
-                return count;
-            }
-        }
-
-        return count;
-    }
-
-    private object? FindSessionByInteraction(object interaction)
-    {
-        object? controller = _interactionControllerActiveField?.GetValue(null);
-        object? sessionsObject = controller == null
-            ? null
-            : _interactionSessionsField?.GetValue(controller);
-        if (sessionsObject == null)
+        IndependentFollowerInteractionController? controller =
+            IndependentFollowerInteractionController.Active;
+        if (controller == null)
         {
             return null;
         }
 
-        foreach (object? session in EnumerateSessionValues(sessionsObject))
-        {
-            if (session != null &&
-                SameUnityObject(ReadMemberValue(session, "Interaction"), interaction))
-            {
-                return session;
-            }
-        }
-
-        return null;
+        controller.TryGetSessionByInteraction(interaction, out FollowerLocalSession? session);
+        return session;
     }
 
     private void UpdateDualWheelMode()
@@ -759,12 +687,13 @@ internal sealed class FollowerInteractionRadialIsolationController : IDisposable
         if (shouldBeDual)
         {
             _dualWheelMode = true;
-            object? navigator = _navigatorInstanceProperty?.GetValue(null);
-            if (navigator != null)
-            {
-                _navigatorCurrentSelectableField?.SetValue(navigator, null);
-                SetNavigatorOwnerDirect(navigator, null);
-            }
+
+            // Entering dual mode suspends the global navigator. The current selectable is only
+            // dropped when it is no longer usable: unconditionally nulling it used to discard a
+            // perfectly valid stock selection, and UINavigatorNew.NavigateToNew dereferences
+            // _currentSelectable.Selectable without a guard on the next navigation.
+            NavigatorOwnershipCoordinator.DropInvalidSelectable("dual-wheel-enter");
+            NavigatorOwnershipCoordinator.ReleasePin(null);
 
             _log.LogInfo(
                 "[BF-FOLLOWER-RADIAL] DUAL_ENTER owners=2 " +
@@ -776,6 +705,11 @@ internal sealed class FollowerInteractionRadialIsolationController : IDisposable
         EndDualWheelMode();
     }
 
+    /// <summary>
+    /// Hands the navigator back when dropping below two wheels. The remaining owner is installed
+    /// only when it is still a live, active component; otherwise the navigator returns to the stock
+    /// global owner instead of being pinned to a destroyed player.
+    /// </summary>
     private void EndDualWheelMode()
     {
         if (!_dualWheelMode)
@@ -784,25 +718,20 @@ internal sealed class FollowerInteractionRadialIsolationController : IDisposable
         }
 
         _dualWheelMode = false;
-        object? navigator = _navigatorInstanceProperty?.GetValue(null);
-        WheelSessionView? remaining = _wheelSessions.Count == 1
-            ? _wheelSessions[0]
+
+        object? remainingOwner = _wheelSessions.Count == 1
+            ? _wheelSessions[0].Owner
             : null;
 
-        if (navigator != null)
-        {
-            _navigatorCurrentSelectableField?.SetValue(navigator, null);
-            SetNavigatorOwnerDirect(
-                navigator,
-                remaining.HasValue ? remaining.Value.Owner : null);
-        }
+        NavigatorOwnershipCoordinator.DropInvalidSelectable("dual-wheel-exit");
+        NavigatorOwnershipCoordinator.ReleasePin(remainingOwner);
 
         _log.LogInfo(
             "[BF-FOLLOWER-RADIAL] DUAL_EXIT remaining=" +
             _wheelSessions.Count.ToString(CultureInfo.InvariantCulture) +
-            (remaining.HasValue
-                ? " owner=" + FormatUnityObject(remaining.Value.Owner)
-                : string.Empty));
+            (remainingOwner != null
+                ? " owner=" + FormatUnityObject(remainingOwner)
+                : " owner=stock"));
     }
 
     private bool EnsureCancelInputBinding()
@@ -880,6 +809,71 @@ internal sealed class FollowerInteractionRadialIsolationController : IDisposable
         _log.LogWarning(
             "[BF-FOLLOWER-RADIAL] INPUT_UNAVAILABLE reason=" + reason +
             " behavior=dual-wheel-cancel-suspended/selection-and-confirm-remain-original");
+    }
+
+    /// <summary>Typed accessors replacing the reflected private-field reads used by the modal controller.</summary>
+    internal static FollowerInteractionRadialIsolationController? Active => _active;
+
+    internal static object? CurrentExecutionSession => _currentExecutionSession;
+
+    internal object? PendingCommandSession => _pendingCommandSession;
+
+    /// <summary>
+    /// Cancels every open wheel that does not belong to <paramref name="originSession"/> and returns
+    /// how many were released. Used before a global singleton interface takes over, so that only the
+    /// originating player still holds a wheel.
+    /// </summary>
+    internal int CancelWheelsExcept(object? originSession, string reason)
+    {
+        if (_serializingModal || originSession == null || !_started)
+        {
+            return 0;
+        }
+
+        CollectWheelSessions();
+
+        _serializingModal = true;
+        int released = 0;
+        try
+        {
+            for (int index = _wheelSessions.Count - 1; index >= 0; index--)
+            {
+                WheelSessionView candidate = _wheelSessions[index];
+                if (ReferenceEquals(candidate.Session, originSession))
+                {
+                    continue;
+                }
+
+                ExecutionScope scope = BeginWheelScope(candidate.Wheel);
+                try
+                {
+                    _wheelCancelMethod?.Invoke(candidate.Wheel, null);
+                    released++;
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    scope.Restore();
+                }
+            }
+        }
+        finally
+        {
+            _serializingModal = false;
+        }
+
+        if (released > 0)
+        {
+            OperationalLog.Detail(
+                _log,
+                "[BF-FOLLOWER-RADIAL] MODAL_SERIALIZED releasedOtherWheels=" +
+                released.ToString(CultureInfo.InvariantCulture) +
+                " reason=" + Sanitize(reason));
+        }
+
+        return released;
     }
 
     private void SerializeOtherWheels(
@@ -1301,8 +1295,7 @@ internal sealed class FollowerInteractionRadialIsolationController : IDisposable
     {
         internal static readonly ExecutionScope Inactive = new(
             null,
-            null,
-            null,
+            NavigatorScope.Inactive,
             null,
             active: false);
 
@@ -1311,20 +1304,17 @@ internal sealed class FollowerInteractionRadialIsolationController : IDisposable
 
         internal ExecutionScope(
             FollowerInteractionRadialIsolationController? controller,
-            object? navigator,
-            object? previousOwner,
+            NavigatorScope navigatorScope,
             object? previousSession,
             bool active)
         {
             _controller = controller;
-            Navigator = navigator;
-            PreviousOwner = previousOwner;
+            NavigatorScope = navigatorScope;
             PreviousSession = previousSession;
             Active = active;
         }
 
-        internal object? Navigator { get; }
-        internal object? PreviousOwner { get; }
+        internal NavigatorScope NavigatorScope { get; }
         internal object? PreviousSession { get; }
         internal bool Active { get; }
 

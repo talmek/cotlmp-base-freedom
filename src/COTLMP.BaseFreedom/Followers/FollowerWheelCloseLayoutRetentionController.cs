@@ -82,12 +82,16 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
             InstanceFlags);
 
         Type? wheelType = AccessTools.TypeByName(WheelTypeName);
+
+        // UIMenuBase.Hide is public, non-virtual and declared on the shared base type, so patching
+        // it instrumented every menu in the game — prison, refinery, rituals, pause and the rest.
+        // That is a broad patch this mod must not take, and it bought nothing: UIMenuBase.Hide calls
+        // OnHideStarted() as its very first statement, and the wheel type overrides OnHideStarted.
+        // Patching the override therefore runs at the same instant while staying scoped to the
+        // follower wheel alone.
         MethodInfo? hideStarted = wheelType == null
             ? null
             : FindMethodInHierarchy(wheelType, "OnHideStarted", 0);
-        MethodInfo? hide = wheelType == null
-            ? null
-            : FindMethodInHierarchy(wheelType, "Hide", 1);
         MethodInfo? cancel = wheelType == null
             ? null
             : FindMethodInHierarchy(wheelType, "OnCancelButtonInput", 0);
@@ -120,21 +124,7 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
             nameof(WheelHideStartedPostfix),
             PriorityLast);
 
-        bool hideEntryPatched = hide == null || ReferenceEquals(hide, hideStarted) || Patch(
-            hide,
-            nameof(WheelHideEntryPrefix),
-            PriorityFirst,
-            nameof(WheelHideEntryPostfix),
-            PriorityLast);
-
-        bool guardPatched = Patch(
-            _differentSessionGuardMethod,
-            nameof(DifferentSessionGuardPrefix),
-            PriorityFirst,
-            null,
-            PriorityLast);
-
-        _started = cancelPatched && hideStartedPatched && guardPatched;
+        _started = cancelPatched && hideStartedPatched;
         if (!_started)
         {
             _active = null;
@@ -148,9 +138,10 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
 
         _log.LogInfo(
             "[BF-FOLLOWER-FINALIZE] STARTED " +
-            "visual=pre-hide-plus-last-render-guard " +
+            "visual=canvas-group-and-canvas-hide " +
             "renderGuard=will-render-canvases " +
-            "hideEntry=" + (hideEntryPatched ? "patched" : "fallback-on-hide-started") + " " +
+            "hideEntry=" + Sanitize(hideStarted.DeclaringType?.FullName) + "." +
+            Sanitize(hideStarted.Name) + " " +
             "cancel=per-wheel-edge-deduplicated " +
             "snapshots=value-type-in-place closingSessions=nonblocking timeout=2s");
     }
@@ -165,6 +156,24 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
         CleanupClosingWheels();
         TrimCancelStates();
         TrimSnapshots();
+    }
+
+    /// <summary>
+    /// Restores every wheel currently being hidden and forgets all per-wheel state. Instance ids
+    /// are recycled by Unity, so carrying a closing entry across a scene boundary could hide a
+    /// freshly pooled wheel in the next scene.
+    /// </summary>
+    internal void ReleaseForSceneTransition()
+    {
+        foreach (ClosingWheel closing in _closingWheels.Values)
+        {
+            RestoreScaleSafely(closing);
+        }
+
+        _closingWheels.Clear();
+        _visibleSnapshots.Clear();
+        _cancelStates.Clear();
+        _staleIds.Clear();
     }
 
     public void Dispose()
@@ -211,16 +220,6 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
         return active == null || active.TryBeginCancel(__instance);
     }
 
-    private static void WheelHideEntryPrefix(object __instance)
-    {
-        _active?.BeginVisualClose(__instance, "hide-prefix");
-    }
-
-    private static void WheelHideEntryPostfix(object __instance)
-    {
-        _active?.EnforceHiddenByWheel(__instance);
-    }
-
     private static void WheelHideStartedPrefix(object __instance)
     {
         _active?.BeginVisualClose(__instance, "hide-started-prefix");
@@ -231,47 +230,10 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
         _active?.EnforceHiddenByWheel(__instance);
     }
 
-    private static bool DifferentSessionGuardPrefix(
-        object[] __args,
-        ref bool __result)
-    {
-        FollowerWheelCloseLayoutRetentionController? active = _active;
-        if (active == null ||
-            !active._started ||
-            !active._config.IndependentFollowerInteractionsEnabled.Value)
-        {
-            return true;
-        }
-
-        object? excludedInteraction = __args.Length > 0 ? __args[0] : null;
-        int ignoredClosingSessions;
-        int blockingSessions = active.CountBlockingSessions(
-            excludedInteraction,
-            out ignoredClosingSessions);
-
-        if (blockingSessions >= MaximumConcurrentLocalSessions)
-        {
-            return true;
-        }
-
-        if (__args.Length > 1)
-        {
-            __args[1] = null;
-        }
-
-        __result = false;
-
-        if (ignoredClosingSessions > 0)
-        {
-            active._log.LogInfo(
-                "[BF-FOLLOWER-FINALIZE] CLOSING_SESSION_IGNORED count=" +
-                ignoredClosingSessions.ToString(CultureInfo.InvariantCulture) +
-                " blocking=" +
-                blockingSessions.ToString(CultureInfo.InvariantCulture));
-        }
-
-        return false;
-    }
+    // The concurrency guard used to be overridden here as well as in the radial controller. Both
+    // prefixes targeted IndependentFollowerInteractionController.TryGetDifferentActiveSession with
+    // different counting rules, and only the higher Harmony priority one ever ran. The rule now
+    // lives in that method directly, so no patch and no priority ordering is involved.
 
     private bool TryBeginCancel(object wheel)
     {
@@ -354,13 +316,28 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
             };
         }
 
+        // Prefer alpha and canvas-level hiding over fighting the transform. The wheel is its own
+        // root ScreenSpaceOverlay canvas, and Unity re-derives a root canvas RectTransform from the
+        // screen during the canvas update — which is exactly why the 0.12.1 capture always read
+        // 960,540,0. Alpha and Canvas.enabled are not re-derived and are not animated by the stock
+        // Hide clip, so they hold for every frame of the close.
+        CanvasGroup? canvasGroup = ResolveComponent<CanvasGroup>(wheel);
+        Canvas? canvas = ResolveComponent<Canvas>(wheel);
+
         ClosingWheel closing = new(
             wheel,
             rect,
             position,
             restoreScale,
             Time.unscaledTime,
-            cached ? "last-render" : "direct-fallback");
+            cached ? "last-render" : "direct-fallback",
+            canvasGroup,
+            canvas,
+            canvasGroup != null ? canvasGroup.alpha : 1.0f,
+            canvas == null || canvas.enabled,
+            canvasGroup == null || canvasGroup.interactable,
+            canvasGroup == null || canvasGroup.blocksRaycasts,
+            DescribeVisualTarget(canvasGroup, canvas));
 
         _closingWheels[wheelId] = closing;
         EnforceHidden(closing);
@@ -370,7 +347,42 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
             FormatUnityObject(wheel) +
             " position=" + FormatVector(position) +
             " source=" + closing.Source +
-            " phase=" + phase);
+            " phase=" + phase +
+            " visualTarget=" + closing.VisualTarget);
+    }
+
+    private static string DescribeVisualTarget(CanvasGroup? canvasGroup, Canvas? canvas)
+    {
+        if (canvasGroup != null && canvas != null)
+        {
+            return "canvas-group-alpha+canvas-disabled";
+        }
+
+        if (canvasGroup != null)
+        {
+            return "canvas-group-alpha+scale";
+        }
+
+        return canvas != null ? "canvas-disabled+scale" : "scale-only";
+    }
+
+    private static T? ResolveComponent<T>(object wheel)
+        where T : Component
+    {
+        try
+        {
+            if (wheel is not Component component || component.gameObject == null)
+            {
+                return null;
+            }
+
+            T? found = component.GetComponent<T>();
+            return found != null ? found : null;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private void EnforceHiddenByWheel(object wheel)
@@ -396,17 +408,35 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
         }
     }
 
+    /// <summary>
+    /// Applies every available hide channel. Alpha and Canvas.enabled do the real work; the
+    /// transform write stays as a last-resort fallback for a wheel that somehow has neither.
+    /// The GameObject is deliberately left active so the stock hide coroutine, OnHide callbacks,
+    /// pooling and cleanup complete normally.
+    /// </summary>
     private void EnforceHidden(ClosingWheel closing)
     {
         try
         {
-            if (closing.Rect == null)
+            CanvasGroup? canvasGroup = closing.CanvasGroup;
+            if (canvasGroup != null)
             {
-                return;
+                canvasGroup.alpha = 0.0f;
+                canvasGroup.interactable = false;
+                canvasGroup.blocksRaycasts = false;
             }
 
-            closing.Rect.position = closing.LastRenderedPosition;
-            closing.Rect.localScale = HiddenScale;
+            Canvas? canvas = closing.Canvas;
+            if (canvas != null && canvas.enabled)
+            {
+                canvas.enabled = false;
+            }
+
+            if (canvasGroup == null && canvas == null && closing.Rect != null)
+            {
+                closing.Rect.position = closing.LastRenderedPosition;
+                closing.Rect.localScale = HiddenScale;
+            }
         }
         catch (Exception exception)
         {
@@ -420,27 +450,22 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
 
     private void CaptureVisibleSnapshots()
     {
-        object? sessionsObject = GetSessionsObject();
-        if (sessionsObject == null)
+        IndependentFollowerInteractionController? interactions =
+            IndependentFollowerInteractionController.Active;
+        if (interactions == null)
         {
             return;
         }
 
         float now = Time.unscaledTime;
-        foreach (object? session in EnumerateSessions(sessionsObject))
+        foreach (FollowerLocalSession session in interactions.Sessions)
         {
-            if (session == null)
+            if (session.GlobalFallback || session.IsStale)
             {
                 continue;
             }
 
-            SessionContract contract = GetSessionContract(session.GetType());
-            if (!contract.IsUsable || contract.GlobalFallback.GetValue(session) is true)
-            {
-                continue;
-            }
-
-            object? wheel = contract.Wheel.GetValue(session);
+            object? wheel = session.Wheel;
             int wheelId = GetObjectId(wheel);
             if (wheelId == 0 ||
                 _closingWheels.ContainsKey(wheelId) ||
@@ -568,113 +593,21 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
         }
     }
 
-    private int CountBlockingSessions(
-        object? excludedInteraction,
-        out int ignoredClosingSessions)
-    {
-        ignoredClosingSessions = 0;
-        object? sessionsObject = GetSessionsObject();
-        if (sessionsObject == null)
-        {
-            return 0;
-        }
-
-        int excludedId = GetObjectId(excludedInteraction);
-        int blocking = 0;
-
-        foreach (object? session in EnumerateSessions(sessionsObject))
-        {
-            if (session == null)
-            {
-                continue;
-            }
-
-            SessionContract contract = GetSessionContract(session.GetType());
-            if (!contract.IsUsable || contract.GlobalFallback.GetValue(session) is true)
-            {
-                continue;
-            }
-
-            object? interaction = contract.Interaction.GetValue(session);
-            int interactionId = GetObjectId(interaction);
-            if (interactionId == 0 ||
-                (excludedId != 0 && excludedId == interactionId))
-            {
-                continue;
-            }
-
-            object? wheel = contract.Wheel.GetValue(session);
-            bool wheelActive = wheel is Component component &&
-                component.gameObject.activeInHierarchy;
-            bool localConversation = contract.LocalConversation.GetValue(session) is true;
-            float closingSince = ReadSingle(contract.ClosingSince.GetValue(session));
-
-            if (wheelActive || localConversation || closingSince <= 0.0f)
-            {
-                blocking++;
-                continue;
-            }
-
-            ignoredClosingSessions++;
-        }
-
-        return blocking;
-    }
-
-    private object? GetSessionsObject()
-    {
-        object? controller = _interactionControllerActiveField?.GetValue(null);
-        return controller == null
-            ? null
-            : _interactionSessionsField?.GetValue(controller);
-    }
-
+    /// <summary>
+    /// Typed lookup that replaced a reflection walk over the interaction controller's private
+    /// session dictionary. This runs from the cancel and hide prefixes, so it must stay cheap.
+    /// </summary>
     private bool IsManagedLocalWheel(object wheel)
     {
-        object? sessionsObject = GetSessionsObject();
-        if (sessionsObject == null)
+        IndependentFollowerInteractionController? interactions =
+            IndependentFollowerInteractionController.Active;
+        if (interactions == null)
         {
             return false;
         }
 
-        foreach (object? session in EnumerateSessions(sessionsObject))
-        {
-            if (session == null)
-            {
-                continue;
-            }
-
-            SessionContract contract = GetSessionContract(session.GetType());
-            if (!contract.IsUsable || contract.GlobalFallback.GetValue(session) is true)
-            {
-                continue;
-            }
-
-            if (SameUnityObject(contract.Wheel.GetValue(session), wheel))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private SessionContract GetSessionContract(Type sessionType)
-    {
-        if (_sessionContracts.TryGetValue(sessionType, out SessionContract? cached))
-        {
-            return cached;
-        }
-
-        SessionContract contract = new(
-            MemberAccessor.Resolve(sessionType, "Interaction"),
-            MemberAccessor.Resolve(sessionType, "Wheel"),
-            MemberAccessor.Resolve(sessionType, "ClosingSince"),
-            MemberAccessor.Resolve(sessionType, "LocalConversation"),
-            MemberAccessor.Resolve(sessionType, "GlobalFallback"));
-
-        _sessionContracts[sessionType] = contract;
-        return contract;
+        FollowerLocalSession? session = interactions.FindSessionByWheel(wheel);
+        return session != null && !session.GlobalFallback && !session.IsStale;
     }
 
     private static IEnumerable<object?> EnumerateSessions(object sessionsObject)
@@ -726,10 +659,28 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
             : null;
     }
 
+    /// <summary>
+    /// Restores every value the hide touched. The wheel is pooled, so leaving alpha at zero or the
+    /// canvas disabled would make the next Show produce an invisible wheel.
+    /// </summary>
     private static void RestoreScaleSafely(ClosingWheel closing)
     {
         try
         {
+            CanvasGroup? canvasGroup = closing.CanvasGroup;
+            if (canvasGroup != null)
+            {
+                canvasGroup.alpha = closing.RestoreAlpha;
+                canvasGroup.interactable = closing.RestoreInteractable;
+                canvasGroup.blocksRaycasts = closing.RestoreBlocksRaycasts;
+            }
+
+            Canvas? canvas = closing.Canvas;
+            if (canvas != null)
+            {
+                canvas.enabled = closing.RestoreCanvasEnabled;
+            }
+
             if (closing.Rect != null)
             {
                 closing.Rect.localScale = closing.RestoreScale;
@@ -961,7 +912,14 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
             Vector3 lastRenderedPosition,
             Vector3 restoreScale,
             float startedAt,
-            string source)
+            string source,
+            CanvasGroup? canvasGroup,
+            Canvas? canvas,
+            float restoreAlpha,
+            bool restoreCanvasEnabled,
+            bool restoreInteractable,
+            bool restoreBlocksRaycasts,
+            string visualTarget)
         {
             Wheel = wheel;
             Rect = rect;
@@ -969,6 +927,13 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
             RestoreScale = restoreScale;
             StartedAt = startedAt;
             Source = source;
+            CanvasGroup = canvasGroup;
+            Canvas = canvas;
+            RestoreAlpha = restoreAlpha;
+            RestoreCanvasEnabled = restoreCanvasEnabled;
+            RestoreInteractable = restoreInteractable;
+            RestoreBlocksRaycasts = restoreBlocksRaycasts;
+            VisualTarget = visualTarget;
         }
 
         internal object Wheel { get; }
@@ -977,6 +942,22 @@ internal sealed class FollowerWheelCloseLayoutRetentionController : IDisposable
         internal Vector3 RestoreScale { get; }
         internal float StartedAt { get; }
         internal string Source { get; }
+
+        /// <summary>Preferred hide target: alpha is independent of the transform and the Animator.</summary>
+        internal CanvasGroup? CanvasGroup { get; }
+
+        /// <summary>
+        /// The wheel owns its own root Canvas. Disabling the component stops it rendering without
+        /// deactivating the GameObject, so the stock hide coroutine, callbacks, pooling and cleanup
+        /// all keep running exactly as they would normally.
+        /// </summary>
+        internal Canvas? Canvas { get; }
+
+        internal float RestoreAlpha { get; }
+        internal bool RestoreCanvasEnabled { get; }
+        internal bool RestoreInteractable { get; }
+        internal bool RestoreBlocksRaycasts { get; }
+        internal string VisualTarget { get; }
         internal string ReleaseReason { get; set; } = string.Empty;
     }
 

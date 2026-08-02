@@ -72,9 +72,18 @@ internal sealed class FollowerInteractionWheelLayoutController : IDisposable
             "fallback=original-wheel-position");
     }
 
-    internal void Tick()
+    /// <summary>
+    /// Drops every cached wheel id at a scene boundary. Instance ids are reused by Unity, so a
+    /// stale id could otherwise suppress the "bound" log or the skip diagnostics for a brand new
+    /// wheel in the next scene.
+    /// </summary>
+    internal void ReleaseForSceneTransition()
     {
-        ApplyLayout();
+        _boundWheelIds.Clear();
+        _activeWheelIds.Clear();
+        _reportedSkipWheelIds.Clear();
+        _staleWheelIds.Clear();
+        _layoutEntries.Clear();
     }
 
     public void Dispose()
