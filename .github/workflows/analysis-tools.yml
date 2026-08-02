@@ -228,6 +228,64 @@ jobs:
             throw 'Source files must not contain absolute local paths.'
           }
 
+      - name: Verify all coop modules are registered and implemented
+        shell: pwsh
+        run: |
+          $plugin = Get-Content -LiteralPath 'src\COTLMP.BaseFreedom\Plugin.cs' -Raw
+          $required = @(
+            'CoopPromptFeature',
+            'CoopOwnershipIndicatorFeature',
+            'CoopBaseWorkFeature',
+            'CoopBuildingFeature',
+            'CoopPingFeature',
+            'SmartCameraAssistFeature',
+            'BaseFreedomRecoveryController'
+          )
+
+          foreach ($feature in $required) {
+            if ($plugin -notmatch ('context\.Register\(new ' + $feature + '\(')) {
+              throw "$feature is not registered in Plugin.RegisterCoopFeatures."
+            }
+
+            $path = Join-Path 'src\COTLMP.BaseFreedom\Coop' "$feature.cs"
+            if (-not (Test-Path -LiteralPath $path)) {
+              throw "$feature has no implementation file at $path."
+            }
+          }
+
+          # The transition coordinator is a controller rather than a feature, but it must exist.
+          $transition = 'src\COTLMP.BaseFreedom\Followers\FollowerSceneTransitionController.cs'
+          if (-not (Test-Path -LiteralPath $transition)) {
+            throw 'The transition coordinator is missing.'
+          }
+
+          Write-Host "All $($required.Count) coop features registered and implemented."
+
+      - name: Forbid placeholder markers in shipped modules
+        shell: pwsh
+        run: |
+          $markers = @(
+            'NotImplementedException',
+            'CORRECTION_SKIPPED',
+            'reason=not-implemented',
+            'NOT IMPLEMENTED'
+          )
+
+          $offenders = @()
+          Get-ChildItem -LiteralPath 'src' -Recurse -File -Filter '*.cs' | ForEach-Object {
+            $content = Get-Content -LiteralPath $_.FullName -Raw
+            foreach ($marker in $markers) {
+              if ($content -match [regex]::Escape($marker)) {
+                $offenders += "$($_.Name): $marker"
+              }
+            }
+          }
+
+          if ($offenders) {
+            $offenders | ForEach-Object { Write-Error $_ }
+            throw 'Shipped modules must not contain placeholder markers.'
+          }
+
       - name: Forbid committed binaries
         shell: pwsh
         run: |

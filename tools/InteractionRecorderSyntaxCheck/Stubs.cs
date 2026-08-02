@@ -337,6 +337,7 @@ namespace UnityEngine
     {
         public static float unscaledTime { get; set; }
         public static int frameCount { get; set; }
+        public static float timeScale { get; set; } = 1.0f;
         public static float unscaledDeltaTime { get; set; }
     }
 

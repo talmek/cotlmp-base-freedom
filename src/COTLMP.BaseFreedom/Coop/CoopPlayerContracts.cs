@@ -56,6 +56,7 @@ internal static class CoopPlayerContracts
     private static FieldInfo? _currentStateField;
     private static MethodInfo? _getComponentMethod;
     private static Type? _rigidbody2DType;
+    private static Type? _playerFarmingType;
 
     private static void EnsureResolved()
     {
@@ -69,6 +70,7 @@ internal static class CoopPlayerContracts
         try
         {
             Type? playerType = AccessTools.TypeByName("PlayerFarming");
+            _playerFarmingType = playerType;
             Type? stateMachineType = AccessTools.TypeByName("StateMachine");
 
             if (playerType != null)
@@ -194,6 +196,49 @@ internal static class CoopPlayerContracts
         {
             return false;
         }
+    }
+
+    /// <summary>
+    /// Resolves the PlayerFarming that owns a component, walking up the transform chain when the
+    /// component itself does not carry one. Used to attribute a stock callback to a player slot.
+    /// </summary>
+    internal static object? ResolvePlayerFromComponent(Component component)
+    {
+        EnsureResolved();
+
+        if (component == null || _playerFarmingType == null || _getComponentMethod == null)
+        {
+            return null;
+        }
+
+        try
+        {
+            object? direct = _getComponentMethod.Invoke(component, new object[] { _playerFarmingType });
+            if (UnityLiveness.IsAlive(direct))
+            {
+                return direct;
+            }
+
+            Transform? current = component.transform;
+            while (current != null)
+            {
+                object? candidate = _getComponentMethod.Invoke(
+                    current,
+                    new object[] { _playerFarmingType });
+
+                if (UnityLiveness.IsAlive(candidate))
+                {
+                    return candidate;
+                }
+
+                current = current.parent;
+            }
+        }
+        catch
+        {
+        }
+
+        return null;
     }
 
     /// <summary>

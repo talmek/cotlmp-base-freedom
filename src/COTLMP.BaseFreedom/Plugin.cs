@@ -15,7 +15,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "com.kauay.cotlmp.basefreedom";
     public const string PluginName = "COTLMP Base Freedom";
-    public const string PluginVersion = "0.16.0";
+    public const string PluginVersion = "0.17.0";
 
     internal static ManualLogSource Log { get; private set; } = null!;
     internal static PluginConfig Settings { get; private set; } = null!;
@@ -131,6 +131,7 @@ public sealed class Plugin : BaseUnityPlugin
     private static void RegisterCoopFeatures(BaseFreedomRuntimeContext context)
     {
         context.Register(new CoopPromptFeature(context));
+        context.Register(new CoopBuildingFeature(context));
         context.Register(new CoopBaseWorkFeature(context));
         context.Register(new CoopOwnershipIndicatorFeature(context));
         context.Register(new CoopPingFeature(context));
