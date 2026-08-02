@@ -1,30 +1,85 @@
 # Trabalhos independentes da base
 
-`[Independent Base Work]` · log `BF-WORK` · **desligado por padrão** · **NÃO IMPLEMENTADO**
+`[Independent Base Work]` · log `BF-WORK` · **desligado por padrão**
 
-## Estado
+Estado: **implementado, compilado, validado automaticamente, pendente de runtime.**
 
-Apenas a flag existe. O registry de adaptadores (`ICoopRoutineAdapter`) foi projetado mas não
-escrito.
+O inventário completo de famílias, tipos, políticas e contratos está em
+[`independent-base-work-contracts.md`](independent-base-work-contracts.md).
 
-## Por que não foi implementado
+## Ponto de entrada
 
-O briefing lista ~15 interações candidatas (colher, coletar recursos, devoção, limpar fezes e
-vômito, cuidar de doentes, enterrar corpos, refinaria, cozinha, recipientes, estações...). Cada uma
-tem contrato próprio no jogo, e o requisito explícito é **não** criar um patch genérico baseado em
-nomes de tipo. Sem mapear cada contrato individualmente, a única implementação honesta seria o
-caminho stock — que é o que acontece hoje.
+`Interactor.Interact(Interaction)` — o mesmo por jogador que `CoopPromptFeature` usa. O prefix decide
+se a interação pode começar; o finalizer é a única aresta de conclusão da chamada de entrada (o
+finalizer do Harmony roda também no retorno normal, então um postfix duplicaria a conclusão).
 
-## Design pretendido
+## Classificação
 
-`ICoopRoutineAdapter` por tipo suportado, informando: se é somente leitura, se exige reserva, como
-resolver o owner, como validar, iniciar, finalizar e cancelar, quais efeitos globais isolar, e
-quando cair no caminho stock.
+| Classificação | Significado |
+| --- | --- |
+| `ConcurrentLocal` | os dois podem, inclusive no mesmo objeto |
+| `ExclusiveReservation` | os dois podem, nunca no mesmo objeto ao mesmo tempo |
+| `SerializedGlobal` | abre uma UI singleton; a **entrada** é serializada |
+| `ProgressionStock` | quest, ritual, tutorial: sempre o caminho stock |
 
-Regra de segurança: uma interação que não puder ser provada segura mantém o caminho stock, serializa
-quando necessário, registra uma mensagem verbose e é documentada como limitação.
+Um tipo sem adapter cai no `CanMultiplePlayersInteract` do próprio jogo — que é `false` por padrão,
+portanto o fallback é exclusivo, não concorrente.
 
-## Peça que já existe
+## Políticas e a evidência de cada uma
 
-O `CoopInteractionReservationService` implementa exatamente a garantia central deste módulo — que
-ambos não consumam o mesmo resultado — com expiração, limpeza por cena e liberação idempotente.
+| Policy | Evidência de término |
+| --- | --- |
+| `EntryOnly` | o retorno da chamada de entrada |
+| `UntilStateExit` | o jogador sai do estado em que a interação o colocou |
+| `UntilCallback` | `UIItemSelectorOverlayController.OnHideCompleted` (publisher real) |
+| `UntilMenuClose` | o menu vinculado deixa de ser um componente ativo |
+| `LeaseWithRefresh` | rede de recuperação; nunca o caminho pretendido |
+
+### Estado anterior capturado antes do stock
+
+O estado do jogador é lido no **prefix**, antes de `OnInteract` rodar. Lê-lo depois compararia o
+estado da ação consigo mesmo e nunca detectaria mudança alguma. `WorkCallState` carrega
+`PreInteractionPlayerState` e `EntryStartedAt`; a janela de observação é medida a partir da entrada,
+não do registro.
+
+Cada adapter declara `ExpectedStateNames`, `ObservationWindowSeconds` e `MayCompleteSynchronously`,
+porque uma regra única erraria: colheita não muda estado nenhum, limpeza vai para `CustomAnimation`,
+enterro vai para `CustomAction`. Quando a janela expira sem estado observado, a execução é encerrada
+como `EntryReturned` — e, se a família **não** declarou que pode concluir de forma síncrona, o log
+registra `STATE_NOT_OBSERVED` (throttled por família).
+
+### Menu por delta, não por recência
+
+O prefix guarda os ids dos menus daquela superfície já abertos, em um buffer vindo de um pool. Só um
+menu ausente desse snapshot pode ser vinculado, e um menu já reivindicado pela execução do outro
+jogador nunca é tomado. Menus que expõem o próprio `playerFarming` só se vinculam ao dono.
+
+### Callback real
+
+`UntilCallback` só é usado porque existe um publisher: o postfix em
+`UIItemSelectorOverlayController.OnHideCompleted`, aresta terminal do próprio overlay. Sem esse patch
+a policy degrada para `UntilMenuClose` e o motivo é registrado no start.
+
+## Superfícies globais
+
+`CoopGlobalSurfaceCoordinator` bloqueia por **superfície**, não por objeto: com a cozinha aberta,
+abrir a refinaria também é recusado, porque o jogo tem uma UI só. A recusa não fecha nada do outro
+jogador — ele continua andando, com o próprio prompt, e vê `Em uso por P1`/`P2`.
+
+O tick do coordenador pertence ao `BaseFreedomRuntimeContext`, não a este módulo, para que a
+construção continue liberando `BuildCatalog` com `IndependentBaseWorkEnabled=false`.
+
+## Transição de cena
+
+`ReleaseForSceneTransition` fecha **todas** as execuções pela API normal dentro da fronteira, limpa
+`_menuOwners` e o cache de canvas por cena. A nova geração começa com `ActiveExecutionCount == 0`;
+nada espera o tick seguinte.
+
+## Recovery
+
+`ValidateRuntimeState` detecta execução stale, `UntilStateExit` sem estado observado além da janela,
+`UntilMenuClose`/`UntilCallback` sem menu além da janela, menu já fechado ainda associado, menu de
+outro owner, superfície de outro owner e execução sem reserva.
+
+`ForceReleaseForManualRecovery` fecha todas as execuções pelo caminho normal de saída. Fechar uma
+execução não cancela nada do jogo — a execução é apenas o registro do Base Freedom.

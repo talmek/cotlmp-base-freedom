@@ -1,4 +1,4 @@
-# Matriz de teste — expansão cooperativa 0.15.0
+# Matriz de teste — expansão cooperativa 0.19.0
 
 Dois jogadores locais, Player 1 e Player 2. Nada nesta matriz foi executado.
 
@@ -8,8 +8,9 @@ Antes de começar, habilite os módulos:
 .\tools\configure-coop-expansion.ps1 -GamePath "C:\Games\Instalados\Cult of the Lamb" -EnableAll
 ```
 
-Módulos implementados nesta build: **Recovery**, **Coop Ping**, **Smart Camera**. Os demais estão
-desligados e sem código; ligar suas flags não produz efeito.
+Módulos implementados nesta build: **Recovery**, **Coop Ping**, **Smart Camera**, **Coop Prompts**,
+**Ownership Indicators**, **Independent Base Work** e **Coop Building**. Todos continuam desligados
+por padrão; nenhum foi validado em sessão real.
 
 ---
 
@@ -84,6 +85,51 @@ Estes precisam passar antes de qualquer coisa nova ser avaliada.
 | L3 | Os quatro plugins COTLMP presentes | Nenhum conflito observado |
 
 ---
+
+## Prioridade 7 — construção cooperativa (0.19.0)
+
+| # | Cenário | Esperado |
+|---|---|---|
+| B1 | P1 e P2 abrem o catálogo ao mesmo tempo | Os dois navegam; nenhum é fechado |
+| B2 | P1 escolhe uma construção; P2 tenta escolher em seguida | P2 é recusado, catálogo de P2 continua aberto, marcador `Em uso por P1` |
+| B3 | P1 confirma a colocação | `BuildCatalog` liberado; P2 consegue posicionar |
+| B4 | P1 cancela o preview | Superfície liberada; nada foi construído |
+| B5 | P2 move um prédio e confirma | Prédio fica na nova posição |
+| B6 | P2 move um prédio e cancela | Posição, rotação e visibilidade originais restauradas |
+| B7 | Trocar de cena no meio de um move não confirmado | Prédio restaurado; nenhuma estrutura invisível |
+| B8 | `UnifiedBuildEditMode=true`: confirmar e continuar | Catálogo volta sozinho (`CATALOG_REOPENED`) |
+| B9 | Unificado: primeiro cancel durante o preview | Volta ao catálogo, não encerra |
+| B10 | Unificado: segundo cancel no catálogo | Catálogo fecha, sessão encerra |
+| B11 | Dois catálogos abertos, fechar um | Mundo continua congelado (`TIMESCALE_SCOPE_EXIT remaining=1`) |
+| B12 | Fechar o segundo catálogo | Mundo volta a andar; `Time.timeScale` restaurado |
+| B13 | `F10` durante um move não confirmado | Prédio restaurado; nada mais é cancelado |
+| B14 | `F10` depois de uma construção confirmada | A construção permanece |
+
+## Prioridade 8 — trabalhos independentes (0.19.0)
+
+| # | Cenário | Esperado |
+|---|---|---|
+| W1 | Os dois colhem nós diferentes | Ambos colhem, sem espera |
+| W2 | Os dois miram o mesmo nó | Só um colhe; o outro vê `Em uso por` |
+| W3 | P1 abre a refinaria; P2 tenta a cozinha | P2 é recusado (uma UI só), continua andando com o próprio prompt |
+| W4 | P1 fecha a refinaria | P2 consegue abrir imediatamente |
+| W5 | P1 abre o silo de sementes e escolhe um item | Reserva encerra no callback, não por timeout |
+| W6 | P1 abre o silo e cancela | Idem, marcado como cancelamento |
+| W7 | P1 e P2 abrem seletores de itens diferentes | Cada overlay pertence ao seu dono |
+| W8 | P1 limpa fezes; observar o log | `EXECUTION_CLOSE reason=StateExited`, não `TimeoutFallback` |
+| W9 | P1 corta uma árvore | Encerra como `EntryReturned` sem aviso `STATE_NOT_OBSERVED` |
+| W10 | Trocar de cena com trabalho em andamento | `EXECUTIONS_CLEARED`; nova cena começa com zero execuções |
+| W11 | `IndependentBaseWorkEnabled=false`, `CoopBuildingEnabled=true` | `BuildCatalog` continua sendo liberado |
+
+## Prioridade 9 — indicadores (0.19.0)
+
+| # | Cenário | Esperado |
+|---|---|---|
+| O1 | P1 com catálogo aberto | Badge `P1` no catálogo, persistente enquanto aberto |
+| O2 | P2 move um prédio | Marcador de mundo `P2` acima do prédio |
+| O3 | P2 tenta um alvo ocupado | `Em uso por P1` por ~2 s |
+| O4 | Alvo destruído durante a publicação | Marcador some, sem erro |
+| O5 | Trocar de cena com publicações ativas | Nenhum badge/marcador atravessa |
 
 ## Exportar diagnóstico
 

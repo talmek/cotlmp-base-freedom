@@ -14,7 +14,13 @@ progressão do jogo.
 | `IndependentFollowerInteractionController` | `Active`, `Sessions`, `FollowerLocalSession.Generation/Ended` | detectar sessão órfã |
 | `NavigatorOwnershipCoordinator` | `IsBound`, `HasInvalidSelectable`, `DropInvalidSelectable` | detectar e limpar selectable inutilizável |
 | `CoopInteractionReservationService` | `ReleaseAllForScene`, `ReleaseAll` | liberar reservas presas |
+| `CoopBuildingFeature` | `ValidateRuntimeState`, `ReleaseInvalidState`, `ForceReleaseForManualRecovery` | invariantes de construção |
+| `CoopBaseWorkFeature` | `ValidateRuntimeState`, `ReleaseInvalidState`, `ForceReleaseForManualRecovery` | invariantes de trabalhos |
+| `CoopOwnershipIndicatorFeature` | `ValidateRuntimeState`, `ReleaseInvalidState` | invariantes de indicadores |
 | `LegacyKeyInput` | `GetKeyDown` | hotkey manual opcional |
+
+O controller **delega**: cada módulo valida e libera o próprio estado. Nenhum campo privado de outro
+módulo é manipulado daqui, e nenhum é acessado por reflection.
 
 Nenhum tipo do jogo é refletido diretamente por este módulo. Ele observa apenas estado do próprio
 mod, que é a razão de o risco ser baixo.
@@ -24,6 +30,16 @@ mod, que é a razão de o risco ser baixo.
 1. `StaleFollowerSession` — sessão cuja geração de cena já expirou.
 2. `DestroyedSessionParticipant` — sessão com owner, follower ou interação destruídos.
 3. `NavigatorOwnerInvalid` — navegador apontando para selectable destruído ou oculto.
+4. `CoopBuildingInvalid` — sessão de construção com owner morto ou de geração antiga, menu morto
+   ainda registrado, token de timescale sem menu, menu sem sessão, operação de placement stale,
+   `BuildCatalog` ocupado sem operação, cursor stock ocupado sem operação cooperativa, ou estrutura
+   desativada sem move ativo.
+5. `CoopWorkInvalid` — execução stale, `UntilStateExit` sem estado observado além da janela do
+   adapter, `UntilMenuClose`/`UntilCallback` sem menu além da janela, menu já fechado ainda
+   associado, menu pertencente ao outro jogador, superfície de outro owner, execução sem reserva, ou
+   registro de menu órfão.
+6. `CoopOwnershipInvalid` — publicação com alvo destruído, publicação de geração antiga, badge sem
+   UI viva, marcador de mundo sem publicação.
 
 Cada condição precisa se manter por `RecoveryInvalidStateTimeoutSeconds` (padrão 3 s). Uma condição
 que se resolve sozinha é esquecida — é isso que impede tratar animação longa ou interação lenta
@@ -43,8 +59,17 @@ Nenhuma escrita em save.
 
 ## Hotkey manual
 
-`F10`, desligada por padrão (`EmergencyRecoveryHotkeyEnabled`). Libera sessões inválidas, todas as
-reservas e um selectable inutilizável. Não cancela quests, não altera save e não teleporta.
+`F10`, desligada por padrão (`EmergencyRecoveryHotkeyEnabled`).
+
+Ordem: os módulos liberam o próprio estado **primeiro**, e só depois vêm a liberação geral de
+superfícies e reservas — assim nada é arrancado de baixo de um registro que ainda se considera ativo.
+
+Libera: operação de placement inválida, move não confirmado (restaurando pose, rotação e
+`activeSelf`), execuções, superfícies, reservas, publicações inválidas, tokens de timescale órfãos e
+selectable inutilizável.
+
+Não faz: cancelar construção **confirmada**, restaurar prédio já confirmado, fechar menu saudável,
+cancelar quest, alterar save, teleportar.
 
 ## Custo
 

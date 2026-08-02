@@ -2,49 +2,81 @@
 
 ## Etapa atual
 
-0.18.0 concluída. As nove divergências da 0.17.0 foram tratadas.
+0.19.0. As doze divergências da 0.18.0 foram tratadas. Sessão estritamente corretiva: nenhuma
+funcionalidade nova.
 
 ## Contratos encontrados nesta sessão
 
-### `PlacementRegion` — **singleton**
+### `Interaction_PlacementRegion` — fluxo real do catálogo
 ```
-public static PlacementRegion Instance;
-public Mode CurrentMode;              // None, Building, Upgrading, Demolishing, Moving, MultiBuild
-private Structure CurrentStructureToMove;
-public Structure CurrentStructure { get; }
-public static event BuildingEvent OnBuildingBeganMoving;
-public void Play(Vector3 pos)
-public void Play(int structureID)
-public void PlayMove(Structure structure)   // CurrentMode = Moving; CurrentStructureToMove = ...
+OnInteract     -> state.CURRENT_STATE = InActive; StartCoroutine(OpenBuildMenu());
+OpenBuildMenu  -> BuildMenuTemplate.Instantiate<UIBuildMenuController>(); menu.Show();
+                  OnBuildingChosen += PlaceBuilding; OnCancel += Cancel;
+                  HUD_Manager.Instance.Hide(false, 0);
+                  Time.timeScale = 0f;          // DEPOIS de Show() retornar
+PlaceBuilding  -> placementRegion.StructureType = t; placementRegion.Play(pos);
 ```
-Corrige a premissa da 0.17.0: o cursor de posicionamento **não** é por jogador. O menu
-(`UIBuildMenuController`) é instanciado por interação, mas o cursor é singleton.
+Os callbacks não carregam menu nem jogador — daí o `BuilderCallbackScope`.
 
-### `UIMenuBase.ActiveMenus`
-Registro estático de menus abertos, usado por `CoopMenuContracts.FindActiveMenuFor` para vincular a
-instância real de menu a uma execução `UntilMenuClose`.
+### `PlacementRegion` — arestas de confirmação e término
+```
+public static event BuildingEvent OnBuildingPlaced;   // CONFIRMAÇÃO
+private void ClearPrefabs();                          // TÉRMINO: CurrentMode = None,
+                                                      // reativa CurrentStructureToMove
+```
+`ClearPrefabs` é o único sinal de término e cobre confirmar e cancelar.
+
+### `UIItemSelectorOverlayController` — publisher real de `UntilCallback`
+```
+public static List<UIItemSelectorOverlayController> SelectorOverlays;  // vários, por jogador
+public PlayerFarming playerFarming;                                    // dono da instância
+public Action<InventoryItem.ITEM_TYPE> OnItemChosen;
+private bool _didCancel;
+protected override void OnHideCompleted()  { if (_didCancel) OnCancel?.Invoke(); Destroy(...); }
+```
+
+### Menus fora de `UIMenuBase.ActiveMenus`
+`JobAssignMenu` e `DwellingAssignMenu` derivam de `BaseMonoBehaviour` e são objetos do
+`CanvasMenuList` da cena. Resolvidos por tag, com cache por geração.
+
+### Estados reais por família
+`Interaction_Poop` → `CustomAnimation`; `Interaction_DigGrave` → `CustomAction`;
+`Interaction_Berries` → `Idle`; `Interaction_TreeChop` e `Interaction_MineRock` → nenhum.
 
 ## Arquivos alterados
 
-- `Coop/CoopGlobalSurfaceCoordinator.cs` (novo) — superfícies globais, um dono por superfície
-- `Coop/CoopRoutineExecution.cs` (novo) — execução durável com evidência por policy
-- `Coop/CoopMenuContracts.cs` (novo) — resolução da instância de menu por superfície
-- `Coop/CoopInteractionReservationService.cs` — `ReleaseAllForTransition`, `ReleaseGeneration`
-- `Coop/CoopRoutineAdapters.cs` — `GlobalSurface`, `OnStarted`, `IsCompleted`, `CoopRoutineContext`
-- `Coop/CoopBaseWorkFeature.cs` — registry de execuções, observação de state/menu, superfícies
-- `Coop/CoopBuildingFeature.cs` — `PlayMove`, `MoveSession`, pose original, escopo de timescale
-- `Coop/CoopPlayerContracts.cs` — cache P1/P2, `ReadCurrentStateName`, layer masks, `ResetCaches`
-- `Coop/BaseFreedomRecoveryController.cs` — 4 novas condições consultando os módulos
-- `Coop/BaseFreedomRuntimeContext.cs` — `GlobalSurfaces`, `TryGetFeature<T>`
-- `Coop/CoopOwnershipIndicatorFeature.cs` — `MarkOwnership` chamado por build e work
-- `tools/InteractionRecorderSyntaxCheck/` — 6 novos smoke tests, stubs de layer/physics
+- `Coop/CoopPlacementOperation.cs` (novo) — operação do cursor singleton + `BuilderCallbackScope`
+- `Coop/CoopBuildingFeature.cs` — aquisição de `BuildCatalog` na construção nova, owner por
+  menu/callback, `ClearPrefabs` como término único, modo unificado reabrindo o catálogo stock,
+  token de timescale por menu, leitura do cursor stock para recovery,
+  `ForceReleaseForManualRecovery`
+- `Coop/CoopMenuContracts.cs` — `CaptureSnapshot`/`FindNewMenuFor`, conjuntos concretos por
+  superfície, menus legados via `CanvasMenuList`, fallback por fragmento registrado uma vez
+- `Coop/CoopRoutineAdapters.cs` — `ExpectedStateNames`, `ObservationWindowSeconds`,
+  `MayCompleteSynchronously`, `AcceptsActionState`; famílias `station-direct`, `item-selector` e
+  `recall-to-work`; correção de `station`, `container` e `job-assignment`
+- `Coop/CoopRoutineExecution.cs` — `MenuSnapshot`, `EntryStartedAt`, semântica de
+  `InitialPlayerState` como estado pré-stock
+- `Coop/CoopBaseWorkFeature.cs` — captura pré-stock no prefix, pool de snapshots, `TryBindMenu`,
+  `_menuOwners`, publisher `ItemSelectorHideCompleted`, transição fechando execuções,
+  `ValidateRuntimeState` ampliado, `ForceReleaseForManualRecovery`
+- `Coop/CoopInteractionContracts.cs` — `ItemSelectorHideCompletedMethod`, `ReadSelectorDidCancel`
+- `Coop/CoopOwnershipIndicatorFeature.cs` — `PublishUiOwnership`/`PublishWorldOwnership`,
+  `OwnershipPublication`, `ApplyPublications`, canvas e marcadores de mundo, `ShowBusyHint`,
+  validação ampliada
+- `Coop/CoopGlobalSurfaceCoordinator.cs` — `ReleaseExpired` separado do `Tick` por frame
+- `Coop/CoopPlayerContracts.cs` — arrays estáticos de layer, aviso de máscaras uma vez por cena,
+  recusa sem máscara resolvida
+- `Coop/SmartCameraAssistFeature.cs` — log único das layers resolvidas
+- `Coop/BaseFreedomRecoveryController.cs` — recuperação manual delegando antes da liberação geral
+- `tools/InteractionRecorderSyntaxCheck/` — 20 smoke tests novos e stubs de coroutine/tag
 
 ## Comandos que passaram
 
 - `dotnet build src/COTLMP.BaseFreedom/COTLMP.BaseFreedom.csproj -c Release --no-incremental` → 0/0
 - `dotnet build tools/InteractionRecorderSyntaxCheck/...` → 0 erros
-- `dotnet run --project tools/InteractionRecorderSyntaxCheck` → 31/31
+- `dotnet run --project tools/InteractionRecorderSyntaxCheck` → todos passaram
 
 ## Próximo passo exato
 
-Sessão real com dois jogadores. Nenhum item de implementação pendente das nove divergências.
+Sessão real com dois jogadores. Nenhum item de implementação pendente das doze divergências.
