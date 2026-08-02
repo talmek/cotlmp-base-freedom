@@ -1,6 +1,6 @@
 # Índice da documentação
 
-Versão atual: **0.19.1** (esta pasta descreve o código do HEAD; a 0.19.2 está em preparação).
+Versão atual: **0.19.2**. Esta pasta descreve o código do HEAD.
 
 Os documentos abaixo estão em três grupos. Os do primeiro grupo são **vivos** — descrevem o código
 como ele está agora e são atualizados junto com ele. Os demais são **históricos** e não são
@@ -62,6 +62,7 @@ Relatórios de sprint. Preservados como estão.
 
 | Documento | Versão |
 | --- | --- |
+| [coop-expansion-0.19.2.md](coop-expansion-0.19.2.md) | 0.19.2 — cancelamento unificado e sincronização dos docs |
 | [coop-expansion-0.19.1.md](coop-expansion-0.19.1.md) | 0.19.1 — seis correções de atribuição de sinal |
 | [coop-expansion-0.19.0.md](coop-expansion-0.19.0.md) | 0.19.0 — doze divergências da 0.18.0 |
 | [coop-expansion-0.17.0.md](coop-expansion-0.17.0.md) | 0.17.0 |

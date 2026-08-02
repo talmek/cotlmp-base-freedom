@@ -36,7 +36,7 @@ do jogo). O Base Freedom é um plugin BepInEx **independente** dos addons opcion
 nominalmente de `Multiplayer Expansion`, `Enemy Spawn Scaling`, `Room Size Scaling` ou
 `Tarot Addon`, e não os modifica.
 
-## Expansão cooperativa (0.19.1, experimental)
+## Expansão cooperativa (0.19.2, experimental)
 
 Módulos adicionais, todos **desligados por padrão**:
 
@@ -64,12 +64,12 @@ Habilitar:
 O script altera apenas as chaves dos módulos pedidos e faz backup antes.
 
 **Risco experimental:** nenhum módulo da expansão foi validado em sessão real de dois jogadores.
-Consulte [`docs/coop-expansion-0.19.1.md`](docs/coop-expansion-0.19.1.md) e
+Consulte [`docs/coop-expansion-0.19.2.md`](docs/coop-expansion-0.19.2.md) e
 [`docs/coop-expansion-test-matrix.md`](docs/coop-expansion-test-matrix.md).
 
 ## Estado atual
 
-Versão 0.19.1. Todas as funcionalidades vêm **desligadas por padrão** e são habilitadas em
+Versão 0.19.2. Todas as funcionalidades vêm **desligadas por padrão** e são habilitadas em
 `BepInEx/config/com.kauay.cotlmp.basefreedom.cfg`.
 
 Consulte [`docs/base-freedom-hardening-0.14.0.md`](docs/base-freedom-hardening-0.14.0.md) para o
