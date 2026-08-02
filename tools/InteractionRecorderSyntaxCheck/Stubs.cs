@@ -177,6 +177,15 @@ namespace UnityEngine
     public class MonoBehaviour : Component
     {
         public bool enabled { get; set; }
+
+        public object? StartCoroutine(System.Collections.IEnumerator routine)
+        {
+            return routine;
+        }
+
+        public void StopCoroutine(object routine)
+        {
+        }
     }
 
     public class CanvasGroup : Component
@@ -203,6 +212,16 @@ namespace UnityEngine
         public Transform transform { get; } = new();
 
         public static GameObject? Find(string name)
+        {
+            return null;
+        }
+
+        public static GameObject? FindGameObjectWithTag(string tag)
+        {
+            return null;
+        }
+
+        public Component? GetComponent(System.Type componentType)
         {
             return null;
         }

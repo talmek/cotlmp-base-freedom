@@ -49,6 +49,8 @@ internal static class CoopInteractionContracts
     private static FieldInfo? _switchMainPlayerField;
     private static MethodInfo? _interactMethod;
     private static MethodInfo? _getComponentMethod;
+    private static MethodInfo? _itemSelectorHideCompleted;
+    private static FieldInfo? _itemSelectorDidCancelField;
 
     internal static Type? InteractorType => _interactorType;
 
@@ -114,10 +116,57 @@ internal static class CoopInteractionContracts
             _available = _currentInteractionField != null &&
                 _interactorOwnerField != null &&
                 _interactMethod != null;
+
+            // Terminal edge of the item selector overlay. It is protected, so it is resolved by
+            // name on the concrete controller rather than through the menu base type.
+            Type? selector = AccessTools.TypeByName("Lamb.UI.UIItemSelectorOverlayController");
+            if (selector != null)
+            {
+                _itemSelectorHideCompleted = selector.GetMethod(
+                    "OnHideCompleted",
+                    InstanceFlags,
+                    binder: null,
+                    types: Type.EmptyTypes,
+                    modifiers: null);
+                _itemSelectorDidCancelField = selector.GetField("_didCancel", InstanceFlags);
+            }
         }
         catch
         {
             _available = false;
+        }
+    }
+
+    /// <summary>
+    /// <c>UIItemSelectorOverlayController.OnHideCompleted</c> — the point where the overlay has
+    /// already decided between chosen and cancelled and is about to destroy itself.
+    /// </summary>
+    internal static MethodInfo? ItemSelectorHideCompletedMethod
+    {
+        get
+        {
+            EnsureResolved();
+            return _itemSelectorHideCompleted;
+        }
+    }
+
+    /// <summary>True when the overlay is closing because the player cancelled it.</summary>
+    internal static bool ReadSelectorDidCancel(object? selector)
+    {
+        EnsureResolved();
+
+        if (selector == null || _itemSelectorDidCancelField == null)
+        {
+            return false;
+        }
+
+        try
+        {
+            return _itemSelectorDidCancelField.GetValue(selector) is true;
+        }
+        catch
+        {
+            return false;
         }
     }
 

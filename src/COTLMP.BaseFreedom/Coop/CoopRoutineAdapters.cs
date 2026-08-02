@@ -50,6 +50,29 @@ internal interface ICoopRoutineAdapter
 
     CoopReservationPolicy ReservationPolicy { get; }
 
+    /// <summary>
+    /// States this family is expected to move the player into. Null means "any state other than the
+    /// one they came from". Used so a family whose interaction parks the player in a known state is
+    /// not concluded early just because another system changed the state first.
+    /// </summary>
+    string[]? ExpectedStateNames { get; }
+
+    /// <summary>
+    /// How long to keep waiting for the action's own evidence — the state change or the menu —
+    /// before concluding the entry call was the whole action. Families driven by a coroutine need
+    /// more than families that change state inside <c>OnInteract</c>.
+    /// </summary>
+    float ObservationWindowSeconds { get; }
+
+    /// <summary>
+    /// True when this family legitimately finishes inside the entry call. For such a family a
+    /// missing state change is a normal outcome, not a symptom.
+    /// </summary>
+    bool MayCompleteSynchronously { get; }
+
+    /// <summary>True when the given state is one this family may settle into.</summary>
+    bool AcceptsActionState(string stateName);
+
     /// <summary>True when this adapter owns the given concrete interaction type.</summary>
     bool CanHandle(Type interactionType);
 
@@ -82,6 +105,36 @@ internal abstract class CoopRoutineAdapterBase : ICoopRoutineAdapter
     public virtual CoopReservationPolicy ReservationPolicy => CoopReservationPolicy.UntilStateExit;
 
     public virtual CoopGlobalSurface GlobalSurface => CoopGlobalSurface.None;
+
+    public virtual string[]? ExpectedStateNames => null;
+
+    public virtual float ObservationWindowSeconds => 1.0f;
+
+    public virtual bool MayCompleteSynchronously => false;
+
+    /// <summary>
+    /// True when <paramref name="stateName"/> is a state this family is allowed to settle into.
+    /// With no declared contract any state other than the pre-interaction one counts, which is what
+    /// the generic families need.
+    /// </summary>
+    public bool AcceptsActionState(string stateName)
+    {
+        string[]? expected = ExpectedStateNames;
+        if (expected == null)
+        {
+            return true;
+        }
+
+        for (int index = 0; index < expected.Length; index++)
+        {
+            if (string.Equals(expected[index], stateName, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     public bool CanHandle(Type interactionType)
     {
@@ -119,8 +172,14 @@ internal abstract class CoopRoutineAdapterBase : ICoopRoutineAdapter
                         execution.ActionPlayerState,
                         StringComparison.Ordinal);
 
+            case CoopReservationPolicy.LeaseWithRefresh when execution.CallbackFired:
+                return true;
+
             case CoopReservationPolicy.UntilCallback:
-                return execution.CallbackFired;
+                // The callback is the intended edge; a bound menu that has gone away is a second,
+                // equally concrete one, so a destroyed overlay cannot strand the reservation.
+                return execution.CallbackFired ||
+                    (execution.Menu != null && !UnityLiveness.IsActiveComponent(execution.Menu));
 
             case CoopReservationPolicy.UntilMenuClose:
                 // A menu was bound: the action ends when it stops being an active component.
@@ -165,6 +224,14 @@ internal sealed class HarvestRoutineAdapter : CoopRoutineAdapterBase
         CoopRoutineClassification.ExclusiveReservation;
 
     public override CoopReservationKind ReservationKind => CoopReservationKind.Harvest;
+
+    /// <summary>
+    /// Most nodes are struck rather than entered: <c>Interaction_TreeChop</c> and
+    /// <c>Interaction_MineRock</c> never write <c>CURRENT_STATE</c>, and <c>Interaction_Berries</c>
+    /// writes <c>Idle</c>. For this family a missing state change is the normal outcome, not a
+    /// stuck execution.
+    /// </summary>
+    public override bool MayCompleteSynchronously => true;
 }
 
 /// <summary>Loose items and drops on the ground.</summary>
@@ -211,12 +278,24 @@ internal sealed class CleaningRoutineAdapter : CoopRoutineAdapterBase
     {
     }
 
+    private static readonly string[] CleaningStates =
+    {
+        "CustomAnimation",
+        "CustomAction",
+        "TimedAction"
+    };
+
     public override string AdapterId => "cleaning";
 
     public override CoopRoutineClassification Classification =>
         CoopRoutineClassification.ExclusiveReservation;
 
     public override CoopReservationKind ReservationKind => CoopReservationKind.Maintenance;
+
+    /// <summary><c>Interaction_Poop</c> parks the player in <c>CustomAnimation</c>.</summary>
+    public override string[]? ExpectedStateNames => CleaningStates;
+
+    public override float ObservationWindowSeconds => 1.5f;
 }
 
 /// <summary>Devotion and offering collection.</summary>
@@ -259,6 +338,8 @@ internal sealed class FollowerCareRoutineAdapter : CoopRoutineAdapterBase
         CoopRoutineClassification.ExclusiveReservation;
 
     public override CoopReservationKind ReservationKind => CoopReservationKind.Maintenance;
+
+    public override float ObservationWindowSeconds => 1.5f;
 }
 
 /// <summary>Graves and body disposal.</summary>
@@ -274,12 +355,23 @@ internal sealed class BurialRoutineAdapter : CoopRoutineAdapterBase
     {
     }
 
+    private static readonly string[] BurialStates =
+    {
+        "CustomAction",
+        "CustomAnimation"
+    };
+
     public override string AdapterId => "burial";
 
     public override CoopRoutineClassification Classification =>
         CoopRoutineClassification.ExclusiveReservation;
 
     public override CoopReservationKind ReservationKind => CoopReservationKind.Maintenance;
+
+    /// <summary><c>Interaction_DigGrave</c> parks the player in <c>CustomAction</c>.</summary>
+    public override string[]? ExpectedStateNames => BurialStates;
+
+    public override float ObservationWindowSeconds => 2.0f;
 }
 
 /// <summary>
@@ -293,14 +385,9 @@ internal sealed class StationRoutineAdapter : CoopRoutineAdapterBase
             "Interaction_Refinery",
             "Interaction_Kitchen",
             "Interaction_FollowerKitchen",
-            "Interaction_Cook",
             "Interaction_Cauldron",
-            "Interaction_CookedFoodSilo",
-            "Interaction_AddFuel",
-            "Interaction_Apothecary",
             "Interaction_DLCFurnace",
-            "Interaction_DLCProximityFurnace",
-            "Interaction_ChangeTool")
+            "Interaction_DLCProximityFurnace")
     {
     }
 
@@ -314,9 +401,50 @@ internal sealed class StationRoutineAdapter : CoopRoutineAdapterBase
     public override CoopReservationPolicy ReservationPolicy => CoopReservationPolicy.UntilMenuClose;
 
     public override CoopGlobalSurface GlobalSurface => CoopGlobalSurface.StationMenu;
+
+    /// <summary>The controller is instantiated from a template, which can take a frame or two.</summary>
+    public override float ObservationWindowSeconds => 2.0f;
 }
 
-/// <summary>Storage. Opening it is a global menu, so the same serialization applies.</summary>
+/// <summary>
+/// Stations that act immediately instead of opening a menu.
+///
+/// <c>Interaction_Cook</c> and <c>Interaction_Apothecary</c> start a cooking coroutine,
+/// <c>Interaction_CookedFoodSilo</c> hands over one item, and <c>Interaction_ChangeTool</c> only
+/// writes <c>Inventory.CURRENT_WEAPON</c> — none of them show a <c>UIMenuBase</c>. Giving them the
+/// station menu surface would have blocked the other player for an action that opens nothing.
+/// </summary>
+internal sealed class DirectStationRoutineAdapter : CoopRoutineAdapterBase
+{
+    internal DirectStationRoutineAdapter()
+        : base(
+            "Interaction_Cook",
+            "Interaction_Apothecary",
+            "Interaction_CookedFoodSilo",
+            "Interaction_ChangeTool")
+    {
+    }
+
+    public override string AdapterId => "station-direct";
+
+    public override CoopRoutineClassification Classification =>
+        CoopRoutineClassification.ExclusiveReservation;
+
+    public override CoopReservationKind ReservationKind => CoopReservationKind.Station;
+
+    public override CoopReservationPolicy ReservationPolicy => CoopReservationPolicy.EntryOnly;
+
+    public override bool MayCompleteSynchronously => true;
+}
+
+/// <summary>
+/// Containers that consume the target on entry.
+///
+/// In this build none of these open a <c>UIMenuBase</c>: <c>Interaction_FoodStorage</c> pulls items
+/// through its own world display, <c>Interaction_Chest</c> and <c>Interaction_ChestBossRoom</c> run
+/// a reward coroutine, and <c>Interaction_JalalasBag</c> destroys itself. They are therefore an
+/// exclusive reservation on the object, not a global menu surface.
+/// </summary>
 internal sealed class ContainerRoutineAdapter : CoopRoutineAdapterBase
 {
     internal ContainerRoutineAdapter()
@@ -331,13 +459,47 @@ internal sealed class ContainerRoutineAdapter : CoopRoutineAdapterBase
     public override string AdapterId => "container";
 
     public override CoopRoutineClassification Classification =>
-        CoopRoutineClassification.SerializedGlobal;
+        CoopRoutineClassification.ExclusiveReservation;
 
     public override CoopReservationKind ReservationKind => CoopReservationKind.Container;
 
-    public override CoopReservationPolicy ReservationPolicy => CoopReservationPolicy.UntilMenuClose;
+    public override CoopReservationPolicy ReservationPolicy => CoopReservationPolicy.EntryOnly;
 
-    public override CoopGlobalSurface GlobalSurface => CoopGlobalSurface.ContainerMenu;
+    public override bool MayCompleteSynchronously => true;
+}
+
+/// <summary>
+/// Deposits and withdrawals driven by the item selector overlay.
+///
+/// This is the one family with a real completion callback:
+/// <c>UIItemSelectorOverlayController</c> exposes <c>OnItemChosen</c> and <c>OnCancel</c>, carries
+/// its own <c>playerFarming</c>, and the game keeps a list of overlays — so it is per player, not a
+/// global surface. The reservation therefore covers only the target object, and it ends on the
+/// overlay's own terminal edge rather than on a lease.
+/// </summary>
+internal sealed class ItemSelectorRoutineAdapter : CoopRoutineAdapterBase
+{
+    internal ItemSelectorRoutineAdapter()
+        : base(
+            "Interaction_SiloSeeder",
+            "Interaction_SiloFertilizer",
+            "Interaction_Toolshed",
+            "Interaction_RanchTrough",
+            "Interaction_AddFuel",
+            "Interaction_FarmPlotSign")
+    {
+    }
+
+    public override string AdapterId => "item-selector";
+
+    public override CoopRoutineClassification Classification =>
+        CoopRoutineClassification.ExclusiveReservation;
+
+    public override CoopReservationKind ReservationKind => CoopReservationKind.Container;
+
+    public override CoopReservationPolicy ReservationPolicy => CoopReservationPolicy.UntilCallback;
+
+    public override float ObservationWindowSeconds => 2.0f;
 }
 
 /// <summary>
@@ -366,7 +528,14 @@ internal sealed class ConstructionAssistanceAdapter : CoopRoutineAdapterBase
     public override CoopReservationPolicy ReservationPolicy => CoopReservationPolicy.EntryOnly;
 }
 
-/// <summary>Job assignment boards. Global UI, so serialized.</summary>
+/// <summary>
+/// Job assignment surfaces. All of these are single scene-wide UI, so entry is serialized.
+///
+/// <c>Interaction_JobBoard</c> and <c>Interaction_Daycare</c> show a <c>UIMenuBase</c>, whereas
+/// <c>Interaction_JobAssign</c> and <c>Interaction_DwellingAssign</c> enable the legacy
+/// <c>CanvasMenuList</c> objects; <see cref="CoopMenuContracts"/> resolves both, so a single policy
+/// covers the family.
+/// </summary>
 internal sealed class JobAssignmentAdapter : CoopRoutineAdapterBase
 {
     internal JobAssignmentAdapter()
@@ -374,7 +543,6 @@ internal sealed class JobAssignmentAdapter : CoopRoutineAdapterBase
             "Interaction_JobAssign",
             "Interaction_JobBoard",
             "Interaction_DwellingAssign",
-            "Interaction_BackToWork",
             "Interaction_Daycare")
     {
     }
@@ -389,6 +557,31 @@ internal sealed class JobAssignmentAdapter : CoopRoutineAdapterBase
     public override CoopReservationKind ReservationKind => CoopReservationKind.Station;
 
     public override CoopReservationPolicy ReservationPolicy => CoopReservationPolicy.UntilMenuClose;
+
+    public override float ObservationWindowSeconds => 2.0f;
+}
+
+/// <summary>
+/// <c>Interaction_BackToWork</c> opens nothing — it sends the follower back to their job — so it is
+/// an entry-only reservation on that follower rather than a menu surface.
+/// </summary>
+internal sealed class RecallToWorkAdapter : CoopRoutineAdapterBase
+{
+    internal RecallToWorkAdapter()
+        : base("Interaction_BackToWork")
+    {
+    }
+
+    public override string AdapterId => "recall-to-work";
+
+    public override CoopRoutineClassification Classification =>
+        CoopRoutineClassification.ExclusiveReservation;
+
+    public override CoopReservationKind ReservationKind => CoopReservationKind.Interact;
+
+    public override CoopReservationPolicy ReservationPolicy => CoopReservationPolicy.EntryOnly;
+
+    public override bool MayCompleteSynchronously => true;
 }
 
 /// <summary>
@@ -488,9 +681,12 @@ internal sealed class CoopRoutineRegistry
         _adapters.Add(new FollowerCareRoutineAdapter());
         _adapters.Add(new BurialRoutineAdapter());
         _adapters.Add(new StationRoutineAdapter());
+        _adapters.Add(new DirectStationRoutineAdapter());
         _adapters.Add(new ContainerRoutineAdapter());
+        _adapters.Add(new ItemSelectorRoutineAdapter());
         _adapters.Add(new ConstructionAssistanceAdapter());
         _adapters.Add(new JobAssignmentAdapter());
+        _adapters.Add(new RecallToWorkAdapter());
         _adapters.Add(new TraversalRoutineAdapter());
     }
 

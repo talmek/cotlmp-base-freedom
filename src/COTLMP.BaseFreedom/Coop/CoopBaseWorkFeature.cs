@@ -22,11 +22,8 @@ namespace COTLMP.BaseFreedom.Coop;
 /// </summary>
 internal sealed class CoopBaseWorkFeature : ICoopFeature
 {
-    /// <summary>How long to wait for the interaction to move the player into its action state.</summary>
-    private const float StateObservationWindowSeconds = 1.0f;
-
-    /// <summary>How long to wait for the global menu this action should have opened.</summary>
-    private const float MenuObservationWindowSeconds = 1.5f;
+    // Observation windows are per family now: how long an interaction takes to move the player or
+    // to instantiate its menu depends on the interaction, so each adapter declares its own.
 
     /// <summary>Recovery net for an end signal that never arrives. Never the intended path.</summary>
     private const float FallbackTimeoutSeconds = 180.0f;
@@ -38,7 +35,20 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
     private readonly CoopGlobalSurfaceCoordinator _surfaces;
     private readonly Dictionary<CoopExecutionKey, CoopRoutineExecution> _executions = new(4);
     private readonly List<CoopExecutionKey> _finishedBuffer = new(4);
+
+    /// <summary>
+    /// Reusable menu-id snapshots. The entry prefix runs on every interaction of both players, so it
+    /// must not allocate a list each time; a snapshot is rented here and returned when the menu is
+    /// bound or the execution ends.
+    /// </summary>
+    private readonly Stack<List<int>> _snapshotPool = new(4);
+
+    /// <summary>Menu instance id → the player whose execution owns it.</summary>
+    private readonly Dictionary<int, CoopPlayerSlot> _menuOwners = new(4);
+    private readonly List<int> _menuIdBuffer = new(4);
+
     private int _executionIds;
+    private bool _callbackPublisherBound;
 
     private int _concurrentGrants;
     private int _exclusiveGrants;
@@ -97,16 +107,50 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
 
         _started = true;
 
+        // Real publisher for UntilCallback. Without it the policy would have no end signal at all,
+        // so the family that uses it is only enabled when this patch is in place.
+        MethodInfo? selectorHide = CoopInteractionContracts.ItemSelectorHideCompletedMethod;
+        if (selectorHide != null)
+        {
+            try
+            {
+                _context.Harmony.Patch(
+                    selectorHide,
+                    postfix: new HarmonyMethod(
+                        typeof(CoopBaseWorkFeature),
+                        nameof(ItemSelectorHideCompleted)));
+                _callbackPublisherBound = true;
+            }
+            catch (Exception exception)
+            {
+                _context.Log.LogWarning(
+                    "[BF-WORK] CALLBACK_PUBLISHER_FAILED error=" +
+                    BfText.Sanitize(BfText.Unwrap(exception).Message) +
+                    " behavior=item-selector-falls-back-to-menu-close");
+            }
+        }
+        else
+        {
+            _context.Log.LogWarning(
+                "[BF-WORK] CALLBACK_PUBLISHER_MISSING contract=UIItemSelectorOverlayController " +
+                "behavior=item-selector-falls-back-to-menu-close");
+        }
+
         _context.Log.LogInfo(
             "[BF-WORK] STARTED adapters=" +
             _registry.AdapterCount.ToString(CultureInfo.InvariantCulture) +
             " fallback=CanMultiplePlayersInteract " +
-            "classes=concurrent/exclusive/serialized/progression maxOwners=2");
+            "classes=concurrent/exclusive/serialized/progression maxOwners=2 " +
+            "callbackPublisher=" + BfText.Bool(_callbackPublisherBound));
     }
 
     public void Dispose()
     {
+        ReleaseForSceneTransition();
         _registry.Clear();
+        _menuOwners.Clear();
+        _menuIdBuffer.Clear();
+        _snapshotPool.Clear();
         _started = false;
 
         if (ReferenceEquals(_active, this))
@@ -125,11 +169,48 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
         }
     }
 
+    /// <summary>
+    /// Closes every durable execution through the normal exit path, inside the boundary, so the new
+    /// generation starts with zero executions rather than waiting for the next tick to notice.
+    /// </summary>
     public void ReleaseForSceneTransition()
     {
-        // The reservations themselves are dropped by the context; the per-type cache is kept
-        // because a Type does not change across scenes.
+        _menuOwners.Clear();
+        CoopMenuContracts.ReleaseForSceneTransition();
+
+        if (_executions.Count == 0)
+        {
+            return;
+        }
+
+        _finishedBuffer.Clear();
+        foreach (KeyValuePair<CoopExecutionKey, CoopRoutineExecution> pair in _executions)
+        {
+            pair.Value.EndReason = CoopRoutineEndReason.SceneTransition;
+            _finishedBuffer.Add(pair.Key);
+        }
+
+        int closed = _finishedBuffer.Count;
+        for (int index = 0; index < _finishedBuffer.Count; index++)
+        {
+            CloseExecution(_finishedBuffer[index]);
+        }
+
+        _finishedBuffer.Clear();
+        _executions.Clear();
+
+        if (closed > 0)
+        {
+            _context.Log.LogInfo(
+                "[BF-WORK] EXECUTIONS_CLEARED count=" +
+                closed.ToString(CultureInfo.InvariantCulture) +
+                " reason=scene-transition");
+        }
+
+        // The per-type adapter cache is kept: a Type does not change across scenes.
     }
+
+    internal int ActiveExecutionCount => _executions.Count;
 
     /// <summary>
     /// Observes the real end signal of every durable execution.
@@ -140,7 +221,14 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
     /// </summary>
     public void Tick()
     {
-        _surfaces.Tick();
+        // Surfaces are ticked by the runtime context, so BuildCatalog keeps being released even
+        // when this feature is disabled.
+        if (CoopMenuContracts.PendingFallbackNotice != null)
+        {
+            _context.Log.LogWarning(
+                "[BF-WORK] MENU_CONTRACT_FALLBACK match=" + CoopMenuContracts.DrainFallbackNotice() +
+                " behavior=fragment-match reason=exact-controller-not-found");
+        }
 
         if (_executions.Count == 0)
         {
@@ -163,22 +251,38 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
                 continue;
             }
 
-            // Capture the state the interaction moved the player into, once, on the first tick
-            // after the stock body ran. Until then UntilStateExit cannot conclude anything.
+            // Compare the current state against the one captured in the prefix. The action's own
+            // state is whatever the interaction moved the player into, and only a state this
+            // family declares — or any state, for families that declare none — counts as that.
             if (execution.ReservationPolicy == CoopReservationPolicy.UntilStateExit &&
                 !execution.ActionStateObserved)
             {
                 string? current = CoopPlayerContracts.ReadCurrentStateName(execution.Owner);
                 if (current != null &&
-                    !string.Equals(current, execution.InitialPlayerState, StringComparison.Ordinal))
+                    !string.Equals(current, execution.InitialPlayerState, StringComparison.Ordinal) &&
+                    execution.Adapter.AcceptsActionState(current))
                 {
                     execution.ActionPlayerState = current;
                     execution.ActionStateObserved = true;
                 }
-                else if (now - execution.CreatedAt > StateObservationWindowSeconds)
+                else if (now - execution.EntryStartedAt > execution.Adapter.ObservationWindowSeconds)
                 {
-                    // The interaction never changed the player's state, so there is nothing to wait
-                    // for; treat the entry as the whole action.
+                    // Either the interaction finishes inside its entry call — which this family may
+                    // declare — or it never moved the player at all. Both mean there is nothing
+                    // left to wait for, so the object is handed back instead of being held.
+                    if (!execution.Adapter.MayCompleteSynchronously)
+                    {
+                        OperationalLog.Throttled(
+                            _context.Log,
+                            "work-nostate:" + execution.Adapter.AdapterId,
+                            "[BF-WORK] STATE_NOT_OBSERVED adapter=" + execution.Adapter.AdapterId +
+                            " from=" + (execution.InitialPlayerState ?? "unknown") +
+                            " window=" +
+                            execution.Adapter.ObservationWindowSeconds.ToString(
+                                "0.0", CultureInfo.InvariantCulture) +
+                            " behavior=released-as-entry-only");
+                    }
+
                     execution.EndReason = CoopRoutineEndReason.EntryReturned;
                     _finishedBuffer.Add(pair.Key);
                 }
@@ -186,17 +290,13 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
                 continue;
             }
 
-            // Bind the menu this action opened, once, so UntilMenuClose has something to watch.
-            if (execution.ReservationPolicy == CoopReservationPolicy.UntilMenuClose &&
-                execution.Menu == null)
+            // Bind the menu this action opened, once, so the policy has something real to watch.
+            if (execution.Menu == null &&
+                (execution.ReservationPolicy == CoopReservationPolicy.UntilMenuClose ||
+                 execution.ReservationPolicy == CoopReservationPolicy.UntilCallback))
             {
-                object? menu = CoopMenuContracts.FindActiveMenuFor(execution.GlobalSurface);
-                if (menu != null)
-                {
-                    execution.Menu = menu;
-                    _surfaces.AttachMenu(execution.GlobalSurface, execution.Slot, menu);
-                }
-                else if (now - execution.CreatedAt > MenuObservationWindowSeconds)
+                if (!TryBindMenu(execution) &&
+                    now - execution.EntryStartedAt > execution.Adapter.ObservationWindowSeconds)
                 {
                     execution.EndReason = CoopRoutineEndReason.EntryReturned;
                     _finishedBuffer.Add(pair.Key);
@@ -253,6 +353,14 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
         _executions.Remove(key);
         execution.Completed = true;
 
+        ReturnSnapshot(execution.MenuSnapshot);
+        execution.MenuSnapshot = null;
+
+        if (execution.Menu != null)
+        {
+            _menuOwners.Remove(UnityLiveness.GetObjectId(execution.Menu));
+        }
+
         _context.Reservations.Release(
             execution.Interaction,
             execution.Slot,
@@ -285,6 +393,126 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
         }
     }
 
+    /// <summary>
+    /// Binds the menu this execution opened, if one has appeared since the entry prefix.
+    ///
+    /// The candidate must be absent from the snapshot taken before the stock body ran, must match
+    /// the surface's concrete controller set, and must not already belong to the other player's
+    /// execution. Returns false while no such menu exists, which keeps the caller waiting inside its
+    /// observation window instead of binding somebody else's window.
+    /// </summary>
+    private bool TryBindMenu(CoopRoutineExecution execution)
+    {
+        List<int>? snapshot = execution.MenuSnapshot;
+        if (snapshot == null)
+        {
+            return false;
+        }
+
+        CoopGlobalSurface surface = execution.GlobalSurface != CoopGlobalSurface.None
+            ? execution.GlobalSurface
+            : CoopGlobalSurface.ContainerMenu;
+
+        object? menu = CoopMenuContracts.FindNewMenuFor(surface, snapshot, execution.Owner);
+        if (menu == null)
+        {
+            return false;
+        }
+
+        int menuId = UnityLiveness.GetObjectId(menu);
+        if (_menuOwners.TryGetValue(menuId, out CoopPlayerSlot existing) &&
+            existing != execution.Slot)
+        {
+            // Already claimed by the other player's execution: never take it over.
+            return false;
+        }
+
+        _menuOwners[menuId] = execution.Slot;
+        execution.Menu = menu;
+
+        ReturnSnapshot(snapshot);
+        execution.MenuSnapshot = null;
+
+        if (execution.GlobalSurface != CoopGlobalSurface.None)
+        {
+            _surfaces.AttachMenu(execution.GlobalSurface, execution.Slot, menu);
+        }
+
+        if (_context.TryGetFeature(out CoopOwnershipIndicatorFeature? indicators))
+        {
+            indicators!.PublishUiOwnership(
+                menu,
+                execution.Slot,
+                execution.Adapter.AdapterId,
+                "work");
+        }
+
+        OperationalLog.Detail(
+            _context.Log,
+            "[BF-WORK] MENU_BOUND id=" +
+            execution.ExecutionId.ToString(CultureInfo.InvariantCulture) +
+            " owner=" + CoopPlayerRegistry.DescribeSlot(execution.Slot) +
+            " menu=" + menu.GetType().Name +
+            " resolution=snapshot-delta");
+
+        return true;
+    }
+
+    /// <summary>
+    /// Terminal edge of the item selector overlay, published by the patch below.
+    ///
+    /// This is the concrete publisher behind <c>UntilCallback</c>: the overlay fires
+    /// <c>OnItemChosen</c> or <c>OnCancel</c> and then completes its hide, at which point the
+    /// execution that owns that overlay instance is closed. The lookup is by menu instance, so no
+    /// per-frame scan of the execution table is involved.
+    /// </summary>
+    private void PublishMenuCallback(object menu, bool wasCancellation)
+    {
+        int menuId = UnityLiveness.GetObjectId(menu);
+        if (menuId == 0 || !_menuOwners.TryGetValue(menuId, out CoopPlayerSlot slot))
+        {
+            return;
+        }
+
+        foreach (KeyValuePair<CoopExecutionKey, CoopRoutineExecution> pair in _executions)
+        {
+            CoopRoutineExecution execution = pair.Value;
+            if (execution.Slot != slot || !ReferenceEquals(execution.Menu, menu))
+            {
+                continue;
+            }
+
+            execution.CallbackFired = true;
+            execution.CallbackWasCancellation = wasCancellation;
+            execution.LastProgressAt = Time.unscaledTime;
+
+            OperationalLog.Detail(
+                _context.Log,
+                "[BF-WORK] CALLBACK id=" +
+                execution.ExecutionId.ToString(CultureInfo.InvariantCulture) +
+                " owner=" + CoopPlayerRegistry.DescribeSlot(slot) +
+                " cancelled=" + BfText.Bool(wasCancellation));
+            return;
+        }
+    }
+
+    /// <summary>
+    /// Publisher patch for the item selector overlay. <c>OnHideCompleted</c> is the overlay's own
+    /// terminal edge — it fires <c>OnCancel</c> there and then destroys itself — so it is the one
+    /// point where both the chosen and the cancelled outcome are already decided.
+    /// </summary>
+    private static void ItemSelectorHideCompleted(object __instance)
+    {
+        CoopBaseWorkFeature? active = _active;
+        if (active == null || !active._started)
+        {
+            return;
+        }
+
+        bool cancelled = CoopInteractionContracts.ReadSelectorDidCancel(__instance);
+        active.PublishMenuCallback(__instance, cancelled);
+    }
+
     /// <summary>Tells the ownership feature to mark a target as busy for the refused player.</summary>
     private void PublishBusyOwnership(object interaction, CoopPlayerSlot holder)
     {
@@ -295,7 +523,7 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
 
         if (_context.TryGetFeature(out CoopOwnershipIndicatorFeature? indicators))
         {
-            indicators!.MarkOwnership(interaction, holder, "busy-target");
+            indicators!.ShowBusyHint(interaction, holder, "busy-target");
         }
     }
 
@@ -363,6 +591,13 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
         {
             kind = adapter.ReservationKind;
             policy = adapter.ReservationPolicy;
+
+            if (policy == CoopReservationPolicy.UntilCallback && !active._callbackPublisherBound)
+            {
+                // Without the publisher there would be no end signal, so the execution would sit on
+                // the recovery timeout. Watching the overlay itself is the honest fallback.
+                policy = CoopReservationPolicy.UntilMenuClose;
+            }
 
             if (adapter.Classification == CoopRoutineClassification.ConcurrentLocal)
             {
@@ -432,8 +667,58 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
             " surface=" + surface +
             " target=" + CoopInteractionContracts.DescribeInteraction(interaction));
 
-        __state = new WorkCallState(interaction, owner, slot, kind, policy, surface, adapter);
+        // Everything below has to be read BEFORE the stock body runs: afterwards the interaction has
+        // already changed the player's state and already shown its menu, so neither could be told
+        // apart from what was there before.
+        string? preInteractionState = policy == CoopReservationPolicy.UntilStateExit
+            ? CoopPlayerContracts.ReadCurrentStateName(owner)
+            : null;
+
+        List<int>? snapshot = null;
+        if (policy == CoopReservationPolicy.UntilMenuClose ||
+            policy == CoopReservationPolicy.UntilCallback)
+        {
+            snapshot = active.RentSnapshot();
+            CoopMenuContracts.CaptureSnapshot(
+                surface != CoopGlobalSurface.None ? surface : CoopGlobalSurface.ContainerMenu,
+                snapshot);
+        }
+
+        __state = new WorkCallState(
+            interaction,
+            owner,
+            slot,
+            kind,
+            policy,
+            surface,
+            adapter,
+            preInteractionState,
+            snapshot,
+            Time.unscaledTime);
         return true;
+    }
+
+    private List<int> RentSnapshot()
+    {
+        if (_snapshotPool.Count > 0)
+        {
+            List<int> pooled = _snapshotPool.Pop();
+            pooled.Clear();
+            return pooled;
+        }
+
+        return new List<int>(4);
+    }
+
+    private void ReturnSnapshot(List<int>? snapshot)
+    {
+        if (snapshot == null || _snapshotPool.Count >= 8)
+        {
+            return;
+        }
+
+        snapshot.Clear();
+        _snapshotPool.Push(snapshot);
     }
 
     /// <summary>
@@ -477,11 +762,16 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
         {
             _surfaces.Release(state.Surface, state.Slot, reason.ToString());
         }
+
+        ReturnSnapshot(state.MenuSnapshot);
     }
 
     /// <summary>
-    /// Starts tracking a durable action. The state the interaction moved the player into is not
-    /// known yet — the stock body has only just returned — so it is captured on the next tick.
+    /// Starts tracking a durable action.
+    ///
+    /// The state carried here is the one read in the prefix, before the stock body ran. The state
+    /// the interaction moved the player <em>into</em> is observed afterwards, in <see cref="Tick"/>,
+    /// by comparing against it.
     /// </summary>
     private void RegisterExecution(WorkCallState state)
     {
@@ -504,11 +794,22 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
             state.Kind,
             state.Policy,
             state.Surface,
-            CoopPlayerContracts.ReadCurrentStateName(state.Owner),
-            Time.unscaledTime);
+            state.PreInteractionPlayerState,
+            Time.unscaledTime)
+        {
+            MenuSnapshot = state.MenuSnapshot,
+            EntryStartedAt = state.EntryStartedAt
+        };
 
         _executions[key] = execution;
         state.Adapter.OnStarted(execution);
+
+        // Menus opened synchronously inside OnInteract — the item selector families do exactly
+        // this — are already visible, so bind them now rather than waiting a frame.
+        if (execution.Menu == null && execution.MenuSnapshot != null)
+        {
+            TryBindMenu(execution);
+        }
 
         OperationalLog.Detail(
             _context.Log,
@@ -523,31 +824,132 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
         return CoopInteractionContracts.ReadCanMultiplePlayersInteract(interaction);
     }
 
-    /// <summary>Recovery hook: reservations whose target died are orphans.</summary>
-    /// <summary>Recovery hook: durable executions whose target, owner or generation died.</summary>
+    /// <summary>
+    /// Recovery hook. An execution is invalid when it is stale, when its evidence never arrived
+    /// inside the window its own adapter declares, when the menu it was watching is already gone,
+    /// when it holds a surface it no longer matches, or when its reservation has disappeared from
+    /// under it.
+    /// </summary>
     internal int ValidateRuntimeState()
     {
         int invalid = 0;
+        float now = Time.unscaledTime;
 
         foreach (KeyValuePair<CoopExecutionKey, CoopRoutineExecution> pair in _executions)
         {
-            if (pair.Value.IsStale)
+            if (IsExecutionInvalid(pair.Value, now))
             {
                 invalid++;
             }
         }
 
-        return invalid + _surfaces.CountInvalid();
+        return invalid + _surfaces.CountInvalid() + CountOrphanMenuOwners();
     }
 
-    /// <summary>Recovery hook: close every stale execution through the normal exit path.</summary>
+    /// <summary>
+    /// Everything the normal tick would not repair on its own. The observation windows are
+    /// multiplied here, so recovery only reports what the tick has already given up on.
+    /// </summary>
+    private bool IsExecutionInvalid(CoopRoutineExecution execution, float now)
+    {
+        if (execution.IsStale)
+        {
+            return true;
+        }
+
+        float grace = execution.Adapter.ObservationWindowSeconds * 4.0f;
+
+        // UntilStateExit whose action state was never observed well past its window.
+        if (execution.ReservationPolicy == CoopReservationPolicy.UntilStateExit &&
+            !execution.ActionStateObserved &&
+            now - execution.EntryStartedAt > grace)
+        {
+            return true;
+        }
+
+        // UntilMenuClose / UntilCallback whose menu never appeared.
+        if (execution.Menu == null &&
+            (execution.ReservationPolicy == CoopReservationPolicy.UntilMenuClose ||
+             execution.ReservationPolicy == CoopReservationPolicy.UntilCallback) &&
+            now - execution.EntryStartedAt > grace)
+        {
+            return true;
+        }
+
+        // A menu that is already closed but still attached to a live execution.
+        if (execution.Menu != null && !UnityLiveness.IsActiveComponent(execution.Menu))
+        {
+            return true;
+        }
+
+        // A menu claimed by the other player must never stay attached to this execution.
+        if (execution.Menu != null &&
+            _menuOwners.TryGetValue(UnityLiveness.GetObjectId(execution.Menu), out CoopPlayerSlot owner) &&
+            owner != execution.Slot)
+        {
+            return true;
+        }
+
+        // A global execution that no longer holds its surface, or holds it for the wrong player.
+        if (execution.GlobalSurface != CoopGlobalSurface.None &&
+            _surfaces.GetHolder(execution.GlobalSurface) != execution.Slot)
+        {
+            return true;
+        }
+
+        // An execution whose reservation has gone: nothing is protecting the object any more.
+        _context.Reservations.TryGetHolder(
+            execution.Interaction,
+            out CoopPlayerSlot holder,
+            out _);
+
+        return holder != execution.Slot;
+    }
+
+    /// <summary>Menu ownership records left behind by a menu that no longer exists.</summary>
+    private int CountOrphanMenuOwners()
+    {
+        if (_menuOwners.Count == 0)
+        {
+            return 0;
+        }
+
+        int orphans = 0;
+        foreach (KeyValuePair<int, CoopPlayerSlot> pair in _menuOwners)
+        {
+            bool referenced = false;
+            foreach (KeyValuePair<CoopExecutionKey, CoopRoutineExecution> execution in _executions)
+            {
+                if (execution.Value.Menu != null &&
+                    UnityLiveness.GetObjectId(execution.Value.Menu) == pair.Key)
+                {
+                    referenced = true;
+                    break;
+                }
+            }
+
+            if (!referenced)
+            {
+                orphans++;
+            }
+        }
+
+        return orphans;
+    }
+
+    /// <summary>
+    /// Recovery hook: close every invalid execution through the normal exit path, so reservations,
+    /// surfaces, menu ownership and snapshots are all released the same way a healthy end releases
+    /// them. A healthy execution is left running.
+    /// </summary>
     internal int ReleaseInvalidState()
     {
         _finishedBuffer.Clear();
+        float now = Time.unscaledTime;
 
         foreach (KeyValuePair<CoopExecutionKey, CoopRoutineExecution> pair in _executions)
         {
-            if (pair.Value.IsStale)
+            if (IsExecutionInvalid(pair.Value, now))
             {
                 pair.Value.EndReason = CoopRoutineEndReason.Recovery;
                 _finishedBuffer.Add(pair.Key);
@@ -561,8 +963,52 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
         }
 
         _finishedBuffer.Clear();
+
+        released += PruneOrphanMenuOwners();
         return released + _surfaces.Tick();
     }
+
+    private int PruneOrphanMenuOwners()
+    {
+        if (_menuOwners.Count == 0)
+        {
+            return 0;
+        }
+
+        _menuIdBuffer.Clear();
+
+        foreach (KeyValuePair<int, CoopPlayerSlot> pair in _menuOwners)
+        {
+            bool referenced = false;
+            foreach (KeyValuePair<CoopExecutionKey, CoopRoutineExecution> execution in _executions)
+            {
+                if (execution.Value.Menu != null &&
+                    UnityLiveness.GetObjectId(execution.Value.Menu) == pair.Key)
+                {
+                    referenced = true;
+                    break;
+                }
+            }
+
+            if (!referenced)
+            {
+                _menuIdBuffer.Add(pair.Key);
+            }
+        }
+
+        for (int index = 0; index < _menuIdBuffer.Count; index++)
+        {
+            _menuOwners.Remove(_menuIdBuffer[index]);
+        }
+
+        int removed = _menuIdBuffer.Count;
+        _menuIdBuffer.Clear();
+        return removed;
+    }
+
+    internal int MenuOwnerCount => _menuOwners.Count;
+
+    internal bool CallbackPublisherBound => _callbackPublisherBound;
 
     private readonly struct WorkCallState
     {
@@ -575,7 +1021,10 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
             CoopReservationKind kind,
             CoopReservationPolicy policy,
             CoopGlobalSurface surface,
-            ICoopRoutineAdapter? adapter)
+            ICoopRoutineAdapter? adapter,
+            string? preInteractionPlayerState,
+            List<int>? menuSnapshot,
+            float entryStartedAt)
         {
             Interaction = interaction;
             Owner = owner;
@@ -584,6 +1033,9 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
             Policy = policy;
             Surface = surface;
             Adapter = adapter;
+            PreInteractionPlayerState = preInteractionPlayerState;
+            MenuSnapshot = menuSnapshot;
+            EntryStartedAt = entryStartedAt;
             Active = true;
         }
 
@@ -594,6 +1046,15 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
         internal CoopReservationPolicy Policy { get; }
         internal CoopGlobalSurface Surface { get; }
         internal ICoopRoutineAdapter? Adapter { get; }
+
+        /// <summary>Player state read in the prefix, before the stock body could change it.</summary>
+        internal string? PreInteractionPlayerState { get; }
+
+        /// <summary>Menus of this surface that were already open before the stock body ran.</summary>
+        internal List<int>? MenuSnapshot { get; }
+
+        internal float EntryStartedAt { get; }
+
         internal bool Active { get; }
     }
 }

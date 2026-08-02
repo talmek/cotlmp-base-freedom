@@ -73,8 +73,21 @@ internal sealed class CoopRoutineExecution
     internal int Generation { get; }
     internal float CreatedAt { get; }
 
-    /// <summary>State the player was in when the interaction dispatched.</summary>
+    /// <summary>
+    /// State the player was in immediately <em>before</em> the stock interaction body ran. It is
+    /// captured in the entry prefix, because by the time the finalizer runs the interaction has
+    /// already changed it and comparing against it would never detect anything.
+    /// </summary>
     internal string? InitialPlayerState { get; }
+
+    /// <summary>
+    /// Ids of the menus of this surface that were already open when the entry call started. A menu
+    /// is only bound to this execution if it is absent from here.
+    /// </summary>
+    internal List<int>? MenuSnapshot { get; set; }
+
+    /// <summary>Timestamp of the entry prefix, i.e. before the stock body ran.</summary>
+    internal float EntryStartedAt { get; set; }
 
     /// <summary>
     /// State the interaction moved the player into. Captured on the first tick after the entry

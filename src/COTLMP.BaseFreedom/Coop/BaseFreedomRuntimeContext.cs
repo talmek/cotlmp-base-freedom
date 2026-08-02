@@ -161,6 +161,10 @@ internal sealed class BaseFreedomRuntimeContext
         Players.Tick();
         Reservations.Tick();
 
+        // Owned by the context, not by an optional feature: BuildCatalog must keep being released
+        // even when IndependentBaseWork is disabled and only CoopBuilding is on.
+        GlobalSurfaces.Tick();
+
         for (int index = 0; index < _features.Count; index++)
         {
             ICoopFeature feature = _features[index];
@@ -187,10 +191,9 @@ internal sealed class BaseFreedomRuntimeContext
         // current generation. ReleaseAllForScene compares against the current generation and would
         // therefore match nothing here, leaving them alive until the one-second sweep. No
         // reservation may cross a scene, so the boundary clears all of them outright.
-        Reservations.ReleaseAllForTransition(reason);
-        GlobalSurfaces.ReleaseAll(reason);
-        Players.Reset(reason);
-
+        // Ordered so each feature closes its own durable state through its own exit path first,
+        // and the shared services only sweep whatever is genuinely left over. Reversing this would
+        // pull the tokens out from under a feature that still needs them to close cleanly.
         for (int index = 0; index < _features.Count; index++)
         {
             ICoopFeature feature = _features[index];
@@ -205,6 +208,10 @@ internal sealed class BaseFreedomRuntimeContext
                     Text.Sanitize(Text.Unwrap(exception).Message));
             }
         }
+
+        GlobalSurfaces.ReleaseAll(reason);
+        Reservations.ReleaseAllForTransition(reason);
+        Players.Reset(reason);
     }
 
     internal void Dispose()
