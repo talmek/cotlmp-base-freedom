@@ -50,8 +50,15 @@ internal static class CoopPlayerContracts
     };
 
     private static bool _resolved;
-    private static int _cachedBodyOwnerId;
-    private static Rigidbody2D? _cachedBody;
+    // Two independent slots. A single slot was thrashing between P1 and P2 on every evaluation,
+    // which reintroduced a GetComponent per player per frame — the opposite of caching.
+    private static int _cachedBodyIdP1;
+    private static Rigidbody2D? _cachedBodyP1;
+    private static int _cachedBodyIdP2;
+    private static Rigidbody2D? _cachedBodyP2;
+
+    private static int _groundMask = -1;
+    private static int _blockingMask = -1;
     private static FieldInfo? _stateField;
     private static FieldInfo? _currentStateField;
     private static MethodInfo? _getComponentMethod;
@@ -103,6 +110,28 @@ internal static class CoopPlayerContracts
         }
 
         return null;
+    }
+
+    /// <summary>Current StateMachine state name, or null when it cannot be read.</summary>
+    internal static string? ReadCurrentStateName(object? player)
+    {
+        EnsureResolved();
+
+        if (!UnityLiveness.IsAlive(player) || _stateField == null || _currentStateField == null)
+        {
+            return null;
+        }
+
+        try
+        {
+            object? state = _stateField.GetValue(player);
+            object? current = state == null ? null : _currentStateField.GetValue(state);
+            return current?.ToString();
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     /// <summary>
@@ -248,15 +277,95 @@ internal static class CoopPlayerContracts
     private static Rigidbody2D? ResolveBody(Component player)
     {
         int ownerId = player.GetInstanceID();
-        if (_cachedBody != null && _cachedBodyOwnerId == ownerId)
+
+        if (_cachedBodyP1 != null && _cachedBodyIdP1 == ownerId)
         {
-            return _cachedBody;
+            return _cachedBodyP1;
+        }
+
+        if (_cachedBodyP2 != null && _cachedBodyIdP2 == ownerId)
+        {
+            return _cachedBodyP2;
         }
 
         Rigidbody2D? body = player.GetComponent<Rigidbody2D>();
-        _cachedBody = body;
-        _cachedBodyOwnerId = body != null ? ownerId : 0;
+        if (body == null)
+        {
+            return null;
+        }
+
+        // Fill the free slot, or the one whose object is gone. Never more than two.
+        if (_cachedBodyP1 == null || _cachedBodyIdP1 == ownerId)
+        {
+            _cachedBodyP1 = body;
+            _cachedBodyIdP1 = ownerId;
+        }
+        else
+        {
+            _cachedBodyP2 = body;
+            _cachedBodyIdP2 = ownerId;
+        }
+
         return body;
+    }
+
+    /// <summary>Drops the per-player physics cache. Called on scene transition and teardown.</summary>
+    internal static void ResetCaches()
+    {
+        _cachedBodyP1 = null;
+        _cachedBodyP2 = null;
+        _cachedBodyIdP1 = 0;
+        _cachedBodyIdP2 = 0;
+        _groundMask = -1;
+        _blockingMask = -1;
+    }
+
+    /// <summary>
+    /// Layer masks used to validate a teleport destination, resolved once by name.
+    ///
+    /// The 0.17.0 validation used unmasked physics queries, so any collider counted as ground and
+    /// any collider counted as an obstruction. Resolving the real layers means the ground probe
+    /// only accepts ground and the clearance probe only rejects genuine blockers.
+    /// </summary>
+    private static void EnsureMasks()
+    {
+        if (_groundMask >= 0)
+        {
+            return;
+        }
+
+        int ground = 0;
+        foreach (string name in new[] { "Ground", "Floor", "Terrain", "Walkable" })
+        {
+            int layer = LayerMask.NameToLayer(name);
+            if (layer >= 0)
+            {
+                ground |= 1 << layer;
+            }
+        }
+
+        int blocking = 0;
+        foreach (string name in new[] { "Obstacle", "Wall", "Structure", "Water", "Blocking" })
+        {
+            int layer = LayerMask.NameToLayer(name);
+            if (layer >= 0)
+            {
+                blocking |= 1 << layer;
+            }
+        }
+
+        _groundMask = ground;
+        _blockingMask = blocking;
+    }
+
+    /// <summary>True when the layer contracts needed to validate a destination were resolved.</summary>
+    internal static bool HasTeleportContracts
+    {
+        get
+        {
+            EnsureMasks();
+            return _groundMask != 0 && _blockingMask != 0;
+        }
     }
 
     /// <summary>
@@ -316,9 +425,12 @@ internal static class CoopPlayerContracts
     {
         try
         {
-            Collider2D blocking = Physics2D.OverlapCircle(
-                new Vector2(candidate.x, candidate.y),
-                0.45f);
+            EnsureMasks();
+
+            // Masked: only genuine blockers count, not every collider in the scene.
+            Collider2D blocking = _blockingMask != 0
+                ? Physics2D.OverlapCircle(new Vector2(candidate.x, candidate.y), 0.45f, _blockingMask)
+                : Physics2D.OverlapCircle(new Vector2(candidate.x, candidate.y), 0.45f);
 
             if (blocking == null)
             {
@@ -392,10 +504,19 @@ internal static class CoopPlayerContracts
     {
         try
         {
+            EnsureMasks();
+
+            if (_groundMask == 0)
+            {
+                // Without a resolved ground layer nothing can be proven walkable, so refuse.
+                return false;
+            }
+
             RaycastHit2D hit = Physics2D.Raycast(
                 new Vector2(candidate.x, candidate.y + 0.5f),
                 Vector2.down,
-                2.0f);
+                2.0f,
+                _groundMask);
 
             return hit.collider != null && !hit.collider.isTrigger;
         }

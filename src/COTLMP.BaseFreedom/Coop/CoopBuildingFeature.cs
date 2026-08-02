@@ -42,16 +42,18 @@ namespace COTLMP.BaseFreedom.Coop;
 ///
 /// Two decisive facts came out of that:
 ///
-/// 1. The build menu is <b>instantiated per interaction</b>, not a singleton, and the preview lives
-///    on the <c>PlacementRegion</c> instance. So two players genuinely can each hold their own menu
-///    and their own cursor — as long as they are on different placement regions.
+/// 1. The build menu is <b>instantiated per interaction</b>, so each player gets their own catalogue
+///    window. The placement cursor is NOT per player: <c>PlacementRegion</c> exposes a
+///    <c>static Instance</c> with one <c>CurrentMode</c> and one <c>CurrentStructureToMove</c>, so
+///    only one placement or move can be in flight at a time. That phase is serialised through the
+///    BuildCatalog surface rather than pretended to be concurrent.
 /// 2. The blocking global is <c>Time.timeScale = 0f</c> plus the global HUD hide. Left alone, one
 ///    player opening the menu freezes the other mid-step.
 ///
-/// This feature therefore keeps the stock menu, the stock cursor, the stock cost and the stock
-/// commit untouched, and does three things: it stops the timescale freeze while both players are
-/// active, it reserves the placement region so two players cannot drive the same one, and it keeps
-/// the owner in the mode after a placement instead of dropping them back to walking.
+/// The feature keeps the stock menu, cursor, cost, validation, commit and save untouched. It scopes
+/// the timescale freeze so the other player keeps walking, serialises the singleton placement phase
+/// with a named holder, captures a moved building's original pose so a cancel restores it exactly,
+/// and keeps the owner in the mode after a placement instead of dropping them back to walking.
 /// </summary>
 internal sealed class CoopBuildingFeature : ICoopFeature
 {
@@ -66,7 +68,10 @@ internal sealed class CoopBuildingFeature : ICoopFeature
 
     private MethodInfo? _placeBuildingMethod;
     private MethodInfo? _cancelMethod;
-    private bool _timeScaleSuppressed;
+    private bool _moveSupported;
+    private MoveSession _activeMove;
+    private int _timeScaleScopes;
+    private float _previousTimeScale = 1.0f;
     private int _patchCount;
     private int _placements;
     private int _refusals;
@@ -121,6 +126,15 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         // is what lets the second player keep walking while the first browses the catalogue.
         PatchTimeScaleFreeze();
 
+        // Moving an existing building. PlacementRegion.PlayMove(Structure) is the stock entry:
+        //   CurrentMode = Mode.Moving;
+        //   CurrentStructureToMove = structure;
+        //   CurrentStructureToMove.gameObject.SetActive(false);
+        //   PlacementRegion.OnBuildingBeganMoving?.Invoke(structure.Structure_Info.ID);
+        // PlacementRegion is a singleton (static Instance), so only one move can be in flight at a
+        // time. That is exactly what the BuildCatalog surface serialises.
+        PatchMoveEntry();
+
         _started = _patchCount > 0;
 
         if (!_started)
@@ -133,15 +147,17 @@ internal sealed class CoopBuildingFeature : ICoopFeature
 
         _context.Log.LogInfo(
             "[BF-BUILD] STARTED patched=" + _patchCount.ToString(CultureInfo.InvariantCulture) +
-            " menu=stock-per-instance cursor=stock-per-region " +
+            " menu=stock-per-instance cursor=stock-singleton-serialized " +
             "cost=stock commit=stock save=stock " +
+            "move=" + (_moveSupported ? "play-move-patched" : "stock-only") + " " +
             "unified=" + BfText.Bool(_context.Config.UnifiedBuildEditMode.Value) +
             " timeScaleFreeze=suppressed-while-two-players maxOwners=2");
     }
 
     public void Dispose()
     {
-        RestoreTimeScale("dispose");
+        RecoverTimeScale("dispose");
+        EndMove("dispose", restoreOriginalPose: false);
         _sessions.Clear();
         _staleBuffer.Clear();
         _started = false;
@@ -162,7 +178,8 @@ internal sealed class CoopBuildingFeature : ICoopFeature
     public void ReleaseForSceneTransition()
     {
         // No cursor, preview or reservation may cross a scene.
-        RestoreTimeScale("scene-transition");
+        RecoverTimeScale("scene-transition");
+        EndMove("scene-transition", restoreOriginalPose: true);
 
         if (_sessions.Count > 0)
         {
@@ -175,9 +192,238 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         _sessions.Clear();
     }
 
+    /// <summary>
+    /// Hooks <c>PlacementRegion.PlayMove(Structure)</c>, the stock entry for repositioning an
+    /// existing building.
+    ///
+    /// <c>PlacementRegion</c> exposes a <c>static Instance</c> and a single <c>CurrentMode</c> /
+    /// <c>CurrentStructureToMove</c>, so the move cursor is genuinely a singleton: two players
+    /// cannot drag two buildings at once no matter which region they started from. This is
+    /// serialised through the BuildCatalog surface rather than pretended to be concurrent.
+    /// </summary>
+    private void PatchMoveEntry()
+    {
+        Type? regionType = AccessTools.TypeByName("PlacementRegion");
+        if (regionType == null)
+        {
+            OperationalLog.Detail(
+                _context.Log,
+                "[BF-BUILD] MOVE_UNAVAILABLE reason=placement-region-type-missing");
+            return;
+        }
+
+        const BindingFlags instanceFlags =
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+        MethodInfo? playMove = regionType.GetMethod("PlayMove", instanceFlags);
+        if (playMove == null)
+        {
+            OperationalLog.Detail(
+                _context.Log,
+                "[BF-BUILD] MOVE_UNAVAILABLE reason=play-move-missing");
+            return;
+        }
+
+        Patch(playMove, nameof(MovePrefix), nameof(MoveFinalizer));
+        _moveSupported = true;
+    }
+
+    /// <summary>
+    /// Claims the singleton move cursor for one player and records the building's original pose so
+    /// a cancel can put it back exactly where it was.
+    /// </summary>
+    private static bool MovePrefix(object[] __args, out BuildCallState __state)
+    {
+        __state = BuildCallState.Inactive;
+
+        CoopBuildingFeature? active = _active;
+        if (active == null || !active._started)
+        {
+            return true;
+        }
+
+        object? structure = __args.Length > 0 ? __args[0] : null;
+        if (!UnityLiveness.IsAlive(structure))
+        {
+            return true;
+        }
+
+        // The move is driven by whichever player currently owns a build session.
+        if (!active.TryResolveActiveBuilder(out CoopPlayerSlot slot, out object? owner))
+        {
+            // Nobody we can attribute it to: leave the stock single-player flow alone.
+            return true;
+        }
+
+        if (!active._context.GlobalSurfaces.TryAcquire(
+                CoopGlobalSurface.BuildCatalog,
+                owner,
+                slot,
+                structure))
+        {
+            active._refusals++;
+
+            CoopPlayerSlot holder =
+                active._context.GlobalSurfaces.GetHolder(CoopGlobalSurface.BuildCatalog);
+
+            active._context.Log.LogInfo(
+                "[BF-BUILD] MOVE_BUSY owner=" + CoopPlayerRegistry.DescribeSlot(slot) +
+                " heldBy=" + CoopPlayerRegistry.DescribeSlot(holder) +
+                " behavior=other-player-keeps-moving");
+
+            active.PublishOwnership(structure, holder, "build-move-busy");
+            return false;
+        }
+
+        if (!active._context.Reservations.TryAcquire(
+                structure,
+                owner,
+                slot,
+                CoopReservationKind.MoveBuilding,
+                CoopReservationPolicy.UntilMenuClose))
+        {
+            active._context.GlobalSurfaces.Release(
+                CoopGlobalSurface.BuildCatalog,
+                slot,
+                "move-reservation-refused");
+            active._refusals++;
+            return false;
+        }
+
+        // Capture the exact pose so a cancel restores it rather than leaving the building wherever
+        // the preview last was.
+        Vector3 originalPosition = default;
+        Quaternion originalRotation = Quaternion.identity;
+
+        if (structure is Component structureComponent && structureComponent.transform != null)
+        {
+            originalPosition = structureComponent.transform.position;
+            originalRotation = structureComponent.transform.localRotation;
+        }
+
+        active._activeMove = new MoveSession(
+            structure!,
+            owner!,
+            slot,
+            originalPosition,
+            originalRotation,
+            FollowerSceneGeneration.Current);
+
+        active._context.Log.LogInfo(
+            "[BF-BUILD] MOVE_BEGIN owner=" + CoopPlayerRegistry.DescribeSlot(slot) +
+            " structure=" + UnityLiveness.Describe(structure) +
+            " originalPose=captured validation=stock");
+
+        active.PublishOwnership(structure, slot, "build-move");
+
+        __state = new BuildCallState(UnityLiveness.GetObjectId(structure), slot);
+        return true;
+    }
+
+    private static Exception? MoveFinalizer(Exception? __exception, BuildCallState __state)
+    {
+        if (__exception != null && __state.Active)
+        {
+            _active?.EndMove("move-threw", restoreOriginalPose: true);
+        }
+
+        return __exception;
+    }
+
+    /// <summary>
+    /// Ends the current move. On cancel the building is put back at the pose captured when the move
+    /// began; on confirm the stock path has already written the new one and nothing is touched.
+    /// </summary>
+    private void EndMove(string reason, bool restoreOriginalPose)
+    {
+        MoveSession move = _activeMove;
+        if (!move.Active)
+        {
+            return;
+        }
+
+        _activeMove = default;
+
+        if (restoreOriginalPose &&
+            UnityLiveness.IsAlive(move.Structure) &&
+            move.Structure is Component component &&
+            component.transform != null)
+        {
+            try
+            {
+                component.transform.position = move.OriginalPosition;
+                component.transform.localRotation = move.OriginalRotation;
+            }
+            catch
+            {
+            }
+        }
+
+        _context.Reservations.Release(move.Structure, move.Slot, CoopReservationKind.MoveBuilding);
+        _context.GlobalSurfaces.Release(CoopGlobalSurface.BuildCatalog, move.Slot, reason);
+
+        _context.Log.LogInfo(
+            "[BF-BUILD] MOVE_END owner=" + CoopPlayerRegistry.DescribeSlot(move.Slot) +
+            " reason=" + BfText.Sanitize(reason) +
+            " restored=" + BfText.Bool(restoreOriginalPose));
+    }
+
+    /// <summary>The player who currently owns a build session, if exactly one does.</summary>
+    private bool TryResolveActiveBuilder(out CoopPlayerSlot slot, out object? owner)
+    {
+        slot = CoopPlayerSlot.None;
+        owner = null;
+
+        foreach (BuilderSession session in _sessions.Values)
+        {
+            if (!FollowerSceneGeneration.IsCurrent(session.Generation) ||
+                !UnityLiveness.IsAlive(session.Owner))
+            {
+                continue;
+            }
+
+            if (slot != CoopPlayerSlot.None)
+            {
+                // Two builders open: the singleton move cursor cannot be attributed unambiguously,
+                // so the stock flow is left alone rather than guessing.
+                slot = CoopPlayerSlot.None;
+                owner = null;
+                return false;
+            }
+
+            slot = session.Slot;
+            owner = session.Owner;
+        }
+
+        return slot != CoopPlayerSlot.None;
+    }
+
+    /// <summary>Tells the ownership feature which player drives this build region or menu.</summary>
+    private void PublishOwnership(object? target, CoopPlayerSlot slot, string kind)
+    {
+        if (slot == CoopPlayerSlot.None || target == null)
+        {
+            return;
+        }
+
+        if (_context.TryGetFeature(out CoopOwnershipIndicatorFeature? indicators))
+        {
+            indicators!.MarkOwnership(target, slot, kind);
+        }
+    }
+
     public void Tick()
     {
-        if (!_started || _sessions.Count == 0)
+        if (!_started)
+        {
+            return;
+        }
+
+        // Runs after the stock build coroutine has applied its freeze for this frame, which is why
+        // the scope is enforced here rather than in a finalizer on the menu's Show.
+        EnforceTimeScaleScope();
+
+        if (_sessions.Count == 0)
         {
             return;
         }
@@ -253,15 +499,7 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         const BindingFlags instanceFlags =
             BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
 
-        // Hooking the menu's own show/hide is enough: the freeze is applied around it, and this
-        // keeps the patch scoped to the build menu rather than to Time.timeScale globally.
-        MethodInfo? show = menuType.GetMethod("Show", instanceFlags, null, Type.EmptyTypes, null);
         MethodInfo? hide = menuType.GetMethod("Hide", instanceFlags);
-
-        if (show != null)
-        {
-            Patch(show, null, nameof(MenuShownFinalizer));
-        }
 
         if (hide != null)
         {
@@ -269,66 +507,135 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         }
     }
 
-    private static void MenuShownFinalizer()
+    /// <summary>
+    /// Enters a timescale scope for one build menu.
+    ///
+    /// The 0.17.0 version hooked the finalizer of <c>UIBuildMenuController.Show</c>, but the
+    /// decompiled coroutine assigns <c>Time.timeScale = 0f</c> <b>after</b> that call returns, so
+    /// the restore happened before the freeze and did nothing. The scope is therefore entered from
+    /// the interaction's own entry path and enforced from <see cref="Tick"/>, which runs after the
+    /// coroutine has had its frame.
+    ///
+    /// A counter rather than a boolean: with two menus open, closing one must not restore, and the
+    /// captured pre-freeze value must come from the first scope only.
+    /// </summary>
+    private void EnterTimeScaleScope(CoopPlayerSlot slot)
     {
-        _active?.SuppressTimeScale();
+        if (!_context.Players.HasBothPlayers)
+        {
+            // Single player: the stock freeze is correct behaviour and is left alone.
+            return;
+        }
+
+        _timeScaleScopes++;
+
+        if (_timeScaleScopes == 1)
+        {
+            // Capture whatever the game was legitimately running at, so the restore does not
+            // hard-code 1.0 over a slow-motion or paused-by-something-else state.
+            _previousTimeScale = Time.timeScale > 0.01f ? Time.timeScale : 1.0f;
+
+            _context.Log.LogInfo(
+                "[BF-BUILD] TIMESCALE_SCOPE_ENTER owner=" +
+                CoopPlayerRegistry.DescribeSlot(slot) +
+                " captured=" + _previousTimeScale.ToString("0.##", CultureInfo.InvariantCulture));
+        }
+    }
+
+    /// <summary>
+    /// Leaves one timescale scope. Only the last one restores, so the second player's menu keeps the
+    /// world running while the first closes theirs.
+    /// </summary>
+    private void ExitTimeScaleScope(string reason)
+    {
+        if (_timeScaleScopes == 0)
+        {
+            return;
+        }
+
+        _timeScaleScopes--;
+
+        if (_timeScaleScopes > 0)
+        {
+            return;
+        }
+
+        try
+        {
+            // Only intervene if the freeze is still in place. If the stock hide path already
+            // restored it, this must not overwrite the game's own value.
+            if (Time.timeScale < 0.01f)
+            {
+                Time.timeScale = _previousTimeScale;
+            }
+        }
+        catch
+        {
+        }
+
+        _context.Log.LogInfo(
+            "[BF-BUILD] TIMESCALE_SCOPE_EXIT reason=" + BfText.Sanitize(reason) +
+            " restored=" + _previousTimeScale.ToString("0.##", CultureInfo.InvariantCulture));
+    }
+
+    /// <summary>
+    /// Hard reset used by the scene boundary and by recovery. Drops every scope and unfreezes.
+    /// </summary>
+    private void RecoverTimeScale(string reason)
+    {
+        if (_timeScaleScopes == 0)
+        {
+            return;
+        }
+
+        _timeScaleScopes = 0;
+
+        try
+        {
+            if (Time.timeScale < 0.01f)
+            {
+                Time.timeScale = _previousTimeScale;
+            }
+        }
+        catch
+        {
+        }
+
+        _context.Log.LogInfo(
+            "[BF-BUILD] TIMESCALE_SCOPE_RECOVERED reason=" + BfText.Sanitize(reason) +
+            " restored=" + _previousTimeScale.ToString("0.##", CultureInfo.InvariantCulture));
+    }
+
+    /// <summary>
+    /// Keeps the world running while at least one build scope is open. Called from Tick, which is
+    /// after the stock coroutine has applied its freeze for the frame.
+    /// </summary>
+    private void EnforceTimeScaleScope()
+    {
+        if (_timeScaleScopes == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            if (Time.timeScale < 0.01f)
+            {
+                Time.timeScale = _previousTimeScale;
+            }
+        }
+        catch
+        {
+        }
     }
 
     private static void MenuHiddenFinalizer()
     {
-        _active?.RestoreTimeScale("menu-hidden");
+        _active?.ExitTimeScaleScope("menu-hidden");
     }
 
-    /// <summary>
-    /// Restores a running timescale while a build menu is open and both players are present. With
-    /// only one player bound the stock freeze is left alone, so single-player behaviour is stock.
-    /// </summary>
-    private void SuppressTimeScale()
+    private void RestoreTimeScaleLegacy(string reason)
     {
-        if (_timeScaleSuppressed || !_context.Players.HasBothPlayers)
-        {
-            return;
-        }
-
-        try
-        {
-            if (Time.timeScale < 0.01f)
-            {
-                Time.timeScale = 1.0f;
-                _timeScaleSuppressed = true;
-
-                OperationalLog.Detail(
-                    _context.Log,
-                    "[BF-BUILD] TIMESCALE_RESTORED reason=two-players-active");
-            }
-        }
-        catch
-        {
-        }
-    }
-
-    private void RestoreTimeScale(string reason)
-    {
-        if (!_timeScaleSuppressed)
-        {
-            return;
-        }
-
-        _timeScaleSuppressed = false;
-
-        try
-        {
-            // The stock hide path already sets it back to 1; this only guarantees we never leave
-            // the game frozen if that path was skipped.
-            if (Time.timeScale < 0.01f)
-            {
-                Time.timeScale = 1.0f;
-            }
-        }
-        catch
-        {
-        }
-
         OperationalLog.Detail(
             _context.Log,
             "[BF-BUILD] TIMESCALE_RELEASED reason=" + BfText.Sanitize(reason));
@@ -385,6 +692,9 @@ internal sealed class CoopBuildingFeature : ICoopFeature
             owner!,
             slot,
             FollowerSceneGeneration.Current);
+
+        active.EnterTimeScaleScope(slot);
+        active.PublishOwnership(__instance, slot, "build-region");
 
         active._context.Log.LogInfo(
             "[BF-BUILD] SESSION_BEGIN owner=" + CoopPlayerRegistry.DescribeSlot(slot) +
@@ -447,6 +757,7 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         }
 
         active._placements++;
+        active.EndMove("placed", restoreOriginalPose: false);
 
         active._context.Log.LogInfo(
             "[BF-BUILD] PLACED owner=" + CoopPlayerRegistry.DescribeSlot(session.Slot) +
@@ -475,6 +786,7 @@ internal sealed class CoopBuildingFeature : ICoopFeature
 
     private static Exception? CancelFinalizer(Exception? __exception, object __instance)
     {
+        _active?.EndMove("cancelled", restoreOriginalPose: true);
         _active?.EndSession(UnityLiveness.GetObjectId(__instance), "cancelled");
         return __exception;
     }
@@ -496,7 +808,7 @@ internal sealed class CoopBuildingFeature : ICoopFeature
 
         if (_sessions.Count == 0)
         {
-            RestoreTimeScale("last-session-ended");
+            ExitTimeScaleScope("last-session-ended");
         }
 
         OperationalLog.Detail(
@@ -598,6 +910,35 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         {
             return new BuilderSession(Region, Owner, Slot, Generation, mode);
         }
+    }
+
+    /// <summary>An in-flight move of an existing building. Only one can exist: the cursor is a singleton.</summary>
+    private readonly struct MoveSession
+    {
+        internal MoveSession(
+            object structure,
+            object owner,
+            CoopPlayerSlot slot,
+            Vector3 originalPosition,
+            Quaternion originalRotation,
+            int generation)
+        {
+            Structure = structure;
+            Owner = owner;
+            Slot = slot;
+            OriginalPosition = originalPosition;
+            OriginalRotation = originalRotation;
+            Generation = generation;
+            Active = true;
+        }
+
+        internal object? Structure { get; }
+        internal object? Owner { get; }
+        internal CoopPlayerSlot Slot { get; }
+        internal Vector3 OriginalPosition { get; }
+        internal Quaternion OriginalRotation { get; }
+        internal int Generation { get; }
+        internal bool Active { get; }
     }
 
     private readonly struct BuildCallState

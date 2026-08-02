@@ -494,6 +494,14 @@ namespace UnityEngine
     {
     }
 
+    public static class LayerMask
+    {
+        public static int NameToLayer(string name)
+        {
+            return -1;
+        }
+    }
+
     public static class Screen
     {
         public static int width { get; set; } = 1920;
@@ -522,7 +530,17 @@ namespace UnityEngine
             return null;
         }
 
+        public static Collider2D? OverlapCircle(Vector2 point, float radius, int layerMask)
+        {
+            return null;
+        }
+
         public static RaycastHit2D Raycast(Vector2 origin, Vector2 direction, float distance)
+        {
+            return default;
+        }
+
+        public static RaycastHit2D Raycast(Vector2 origin, Vector2 direction, float distance, int layerMask)
         {
             return default;
         }
@@ -547,6 +565,7 @@ namespace UnityEngine
     public struct Quaternion
     {
         public static Quaternion Euler(float x, float y, float z) => default;
+        public static Quaternion identity => default;
 
         public float x;
         public float y;

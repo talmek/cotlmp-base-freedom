@@ -32,6 +32,15 @@ internal enum CoopRoutineClassification
 /// </summary>
 internal interface ICoopRoutineAdapter
 {
+    /// <summary>Global singleton surface this family opens, if any.</summary>
+    CoopGlobalSurface GlobalSurface { get; }
+
+    /// <summary>Called once the stock entry returned and the execution was registered.</summary>
+    void OnStarted(CoopRoutineExecution execution);
+
+    /// <summary>True when the evidence for this policy says the action finished.</summary>
+    bool IsCompleted(CoopRoutineExecution execution);
+
     /// <summary>Short id used in logs and in the contracts document.</summary>
     string AdapterId { get; }
 
@@ -48,7 +57,7 @@ internal interface ICoopRoutineAdapter
     /// Last gate before the stock body runs. Returning false leaves the stock path untouched for
     /// this attempt, which is the fail-closed default.
     /// </summary>
-    bool CanBegin(object interaction, object owner, CoopPlayerSlot slot);
+    bool CanBegin(CoopRoutineContext context);
 }
 
 /// <summary>
@@ -72,14 +81,57 @@ internal abstract class CoopRoutineAdapterBase : ICoopRoutineAdapter
 
     public virtual CoopReservationPolicy ReservationPolicy => CoopReservationPolicy.UntilStateExit;
 
+    public virtual CoopGlobalSurface GlobalSurface => CoopGlobalSurface.None;
+
     public bool CanHandle(Type interactionType)
     {
         return _typeNames.Contains(interactionType.Name);
     }
 
-    public virtual bool CanBegin(object interaction, object owner, CoopPlayerSlot slot)
+    public virtual bool CanBegin(CoopRoutineContext context)
     {
-        return true;
+        // A family bound to a global singleton surface may only begin when that surface is free.
+        return GlobalSurface == CoopGlobalSurface.None ||
+            !context.Surfaces.IsHeldByOther(GlobalSurface, context.Slot);
+    }
+
+    public virtual void OnStarted(CoopRoutineExecution execution)
+    {
+    }
+
+    /// <summary>
+    /// Default completion evidence per policy. Each concrete signal is captured by
+    /// <see cref="CoopBaseWorkFeature"/> and only interpreted here.
+    /// </summary>
+    public virtual bool IsCompleted(CoopRoutineExecution execution)
+    {
+        switch (execution.ReservationPolicy)
+        {
+            case CoopReservationPolicy.EntryOnly:
+                return true;
+
+            case CoopReservationPolicy.UntilStateExit:
+                // The action moved the player into a state; the action is over when they leave it.
+                // Until that state has actually been observed the execution is still starting up.
+                return execution.ActionStateObserved &&
+                    !string.Equals(
+                        CoopPlayerContracts.ReadCurrentStateName(execution.Owner),
+                        execution.ActionPlayerState,
+                        StringComparison.Ordinal);
+
+            case CoopReservationPolicy.UntilCallback:
+                return execution.CallbackFired;
+
+            case CoopReservationPolicy.UntilMenuClose:
+                // A menu was bound: the action ends when it stops being an active component.
+                return execution.Menu != null && !UnityLiveness.IsActiveComponent(execution.Menu);
+
+            case CoopReservationPolicy.LeaseWithRefresh:
+                return false;
+
+            default:
+                return true;
+        }
     }
 }
 
@@ -260,6 +312,8 @@ internal sealed class StationRoutineAdapter : CoopRoutineAdapterBase
     public override CoopReservationKind ReservationKind => CoopReservationKind.Station;
 
     public override CoopReservationPolicy ReservationPolicy => CoopReservationPolicy.UntilMenuClose;
+
+    public override CoopGlobalSurface GlobalSurface => CoopGlobalSurface.StationMenu;
 }
 
 /// <summary>Storage. Opening it is a global menu, so the same serialization applies.</summary>
@@ -282,6 +336,8 @@ internal sealed class ContainerRoutineAdapter : CoopRoutineAdapterBase
     public override CoopReservationKind ReservationKind => CoopReservationKind.Container;
 
     public override CoopReservationPolicy ReservationPolicy => CoopReservationPolicy.UntilMenuClose;
+
+    public override CoopGlobalSurface GlobalSurface => CoopGlobalSurface.ContainerMenu;
 }
 
 /// <summary>
@@ -324,6 +380,8 @@ internal sealed class JobAssignmentAdapter : CoopRoutineAdapterBase
     }
 
     public override string AdapterId => "job-assignment";
+
+    public override CoopGlobalSurface GlobalSurface => CoopGlobalSurface.JobAssignmentMenu;
 
     public override CoopRoutineClassification Classification =>
         CoopRoutineClassification.SerializedGlobal;
@@ -401,7 +459,7 @@ internal sealed class ProgressionStockAdapter : CoopRoutineAdapterBase
     public override CoopReservationPolicy ReservationPolicy => CoopReservationPolicy.EntryOnly;
 
     /// <summary>Progression never runs through the cooperative path.</summary>
-    public override bool CanBegin(object interaction, object owner, CoopPlayerSlot slot)
+    public override bool CanBegin(CoopRoutineContext context)
     {
         return false;
     }

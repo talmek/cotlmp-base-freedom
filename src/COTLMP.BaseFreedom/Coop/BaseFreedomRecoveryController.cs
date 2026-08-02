@@ -111,6 +111,31 @@ internal sealed class BaseFreedomRecoveryController : ICoopFeature
         Observe(RecoveryCondition.DestroyedSessionParticipant, HasDestroyedSessionParticipant(), now);
         Observe(RecoveryCondition.NavigatorOwnerInvalid, HasInvalidNavigatorSelectable(), now);
 
+        // The expansion modules own their own state, so recovery asks them rather than reaching
+        // into their collections.
+        Observe(
+            RecoveryCondition.OrphanedBuilderSession,
+            _context.TryGetFeature(out CoopBuildingFeature? building) &&
+                building!.ValidateRuntimeState() > 0,
+            now);
+
+        Observe(
+            RecoveryCondition.OrphanedRoutineExecution,
+            _context.TryGetFeature(out CoopBaseWorkFeature? work) &&
+                work!.ValidateRuntimeState() > 0,
+            now);
+
+        Observe(
+            RecoveryCondition.OrphanedOwnershipBadge,
+            _context.TryGetFeature(out CoopOwnershipIndicatorFeature? indicators) &&
+                indicators!.ValidateRuntimeState() > 0,
+            now);
+
+        Observe(
+            RecoveryCondition.ExpiredGlobalSurfaceOwner,
+            _context.GlobalSurfaces.CountInvalid() > 0,
+            now);
+
         _clearedBuffer.Clear();
         foreach (KeyValuePair<RecoveryCondition, float> pair in _firstObservedAt)
         {
@@ -245,6 +270,32 @@ internal sealed class BaseFreedomRecoveryController : ICoopFeature
                 detail = "selectable=" + Text.Bool(released > 0);
                 break;
 
+            case RecoveryCondition.OrphanedBuilderSession:
+                released = _context.TryGetFeature(out CoopBuildingFeature? building)
+                    ? building!.ReleaseInvalidState()
+                    : 0;
+                detail = "builderSessions=" + released.ToString(CultureInfo.InvariantCulture);
+                break;
+
+            case RecoveryCondition.OrphanedRoutineExecution:
+                released = _context.TryGetFeature(out CoopBaseWorkFeature? work)
+                    ? work!.ReleaseInvalidState()
+                    : 0;
+                detail = "executions=" + released.ToString(CultureInfo.InvariantCulture);
+                break;
+
+            case RecoveryCondition.OrphanedOwnershipBadge:
+                released = _context.TryGetFeature(out CoopOwnershipIndicatorFeature? indicators)
+                    ? indicators!.ReleaseInvalidState()
+                    : 0;
+                detail = "badges=" + released.ToString(CultureInfo.InvariantCulture);
+                break;
+
+            case RecoveryCondition.ExpiredGlobalSurfaceOwner:
+                released = _context.GlobalSurfaces.Tick();
+                detail = "surfaces=" + released.ToString(CultureInfo.InvariantCulture);
+                break;
+
             default:
                 return;
         }
@@ -277,6 +328,17 @@ internal sealed class BaseFreedomRecoveryController : ICoopFeature
         string sessionDetail = string.Empty;
         int sessions = IndependentFollowerInteractionController.Active
             ?.ReleaseInvalidSessions("manual-recovery", out sessionDetail) ?? 0;
+        // Every module releases its own invalid state; this controller only coordinates.
+        int builderSessions = _context.TryGetFeature(out CoopBuildingFeature? building)
+            ? building!.ReleaseInvalidState()
+            : 0;
+        int executions = _context.TryGetFeature(out CoopBaseWorkFeature? work)
+            ? work!.ReleaseInvalidState()
+            : 0;
+        int badges = _context.TryGetFeature(out CoopOwnershipIndicatorFeature? indicators)
+            ? indicators!.ReleaseInvalidState()
+            : 0;
+        int surfaces = _context.GlobalSurfaces.ReleaseAll("manual-recovery");
         int reservations = _context.Reservations.ReleaseAll("manual-recovery");
         bool selectable = NavigatorOwnershipCoordinator.DropInvalidSelectable("manual-recovery");
 
@@ -285,6 +347,10 @@ internal sealed class BaseFreedomRecoveryController : ICoopFeature
         _context.Log.LogInfo(
             "[BF-RECOVERY] APPLIED condition=Manual" +
             " sessions=" + sessions.ToString(CultureInfo.InvariantCulture) +
+            " builderSessions=" + builderSessions.ToString(CultureInfo.InvariantCulture) +
+            " executions=" + executions.ToString(CultureInfo.InvariantCulture) +
+            " badges=" + badges.ToString(CultureInfo.InvariantCulture) +
+            " surfaces=" + surfaces.ToString(CultureInfo.InvariantCulture) +
             " reservations=" + reservations.ToString(CultureInfo.InvariantCulture) +
             " selectable=" + Text.Bool(selectable) +
             " scope=base-freedom-state-only save=untouched");
@@ -299,6 +365,10 @@ internal sealed class BaseFreedomRecoveryController : ICoopFeature
     {
         StaleFollowerSession,
         DestroyedSessionParticipant,
-        NavigatorOwnerInvalid
+        NavigatorOwnerInvalid,
+        OrphanedBuilderSession,
+        OrphanedRoutineExecution,
+        OrphanedOwnershipBadge,
+        ExpiredGlobalSurfaceOwner
     }
 }

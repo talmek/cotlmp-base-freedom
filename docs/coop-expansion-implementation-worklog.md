@@ -2,60 +2,49 @@
 
 ## Etapa atual
 
-0.16.0 corrections concluídas. Próximo: módulo 2 (ownership indicators).
+0.18.0 concluída. As nove divergências da 0.17.0 foram tratadas.
 
-## Contratos encontrados
+## Contratos encontrados nesta sessão
 
-### `Interactor` (por jogador)
-`CurrentInteraction` (campo público), `playerFarming` (privado), `indicator` (propriedade),
-`interactionFrame` (**static float**, lockout de 15 frames compartilhado), `Interact(Interaction)`,
-`IsInStateToInteract()`, `GetClosestInteraction<T>()`.
+### `PlacementRegion` — **singleton**
+```
+public static PlacementRegion Instance;
+public Mode CurrentMode;              // None, Building, Upgrading, Demolishing, Moving, MultiBuild
+private Structure CurrentStructureToMove;
+public Structure CurrentStructure { get; }
+public static event BuildingEvent OnBuildingBeganMoving;
+public void Play(Vector3 pos)
+public void Play(int structureID)
+public void PlayMove(Structure structure)   // CurrentMode = Moving; CurrentStructureToMove = ...
+```
+Corrige a premissa da 0.17.0: o cursor de posicionamento **não** é por jogador. O menu
+(`UIBuildMenuController`) é instanciado por interação, mas o cursor é singleton.
 
-### `Interaction` (abstrata)
-`SwitchMainPlayerOnInteract`, `InputOnlyFromInteractingPlayer`, `Label`, `Interactable`,
-`PriorityWeight`, `ActivateDistance`, `LambOnly`, `GoatOnly`, `state`, `_playerFarming`,
-`static List<Interaction> interactions`.
+### `UIMenuBase.ActiveMenus`
+Registro estático de menus abertos, usado por `CoopMenuContracts.FindActiveMenuFor` para vincular a
+instância real de menu a uma execução `UntilMenuClose`.
 
-### `StateMachine`
-`CURRENT_STATE`. Lista de estados ocupados extraída de `Interactor.IsInStateToInteract`.
+## Arquivos alterados
 
-### Construção (entrada, ainda não mapeado o fluxo completo)
-`Interaction_Builder`, `BuildPlotPlacer`, `BuildSitePlot`, `BuildSitePlotProject`,
-`FollowerTask_Build`, `FollowerTask_BuildProject`, `BuildSiteIndicatorItem`,
-`BuildSitePlotProgressUI`, `BuildMenuTutorial`.
-
-## Arquivos alterados nesta etapa
-
-- `Coop/CoopReservationConflictPolicy.cs` (novo) — kinds, policies, matriz simétrica e total
-- `Coop/CoopInteractionReservationService.cs` — chave composta `(targetId, kind)`,
-  `ReleaseGeneration`, `ReleaseAllForTransition`
-- `Coop/BaseFreedomRuntimeContext.cs` — `ReleaseAllForTransition` na fronteira,
-  `DisposeFailedFeature`, `CoopMarkerVisual.Dispose()` no dispose
-- `Coop/CoopPromptFeature.cs` — prefix+finalizer (sem postfix), `NavigatorScope` envolvendo o corpo,
-  policy `EntryOnly`, contador de conclusões
-- `Coop/CoopPlayerContracts.cs` — `IsStandableSpot` com probe positivo de chão, `GetFacingDirection`,
-  `ResolveBody` cacheado, sem fallback para a posição do parceiro
-- `Coop/CoopPingFeature.cs` — fallback à frente com `PingForwardDistance`
-- `PluginConfig.cs` — `PingForwardDistance`
-- `tools/InteractionRecorderSyntaxCheck/` — stubs de física, 7 novos smoke tests
-
-## Decisões
-
-1. Matriz de conflitos central e fail-closed: par não listado = conflito.
-2. Fronteira de transição usa `ReleaseAllForTransition` (nenhuma reserva atravessa cena), em vez de
-   depender da comparação de geração antes do avanço.
-3. Prompt usa apenas prefix+finalizer — Harmony executa finalizer também no retorno normal.
-4. Teleporte recusa quando nenhum candidato tem chão comprovado; a posição do parceiro deixou de ser
-   fallback aceito.
+- `Coop/CoopGlobalSurfaceCoordinator.cs` (novo) — superfícies globais, um dono por superfície
+- `Coop/CoopRoutineExecution.cs` (novo) — execução durável com evidência por policy
+- `Coop/CoopMenuContracts.cs` (novo) — resolução da instância de menu por superfície
+- `Coop/CoopInteractionReservationService.cs` — `ReleaseAllForTransition`, `ReleaseGeneration`
+- `Coop/CoopRoutineAdapters.cs` — `GlobalSurface`, `OnStarted`, `IsCompleted`, `CoopRoutineContext`
+- `Coop/CoopBaseWorkFeature.cs` — registry de execuções, observação de state/menu, superfícies
+- `Coop/CoopBuildingFeature.cs` — `PlayMove`, `MoveSession`, pose original, escopo de timescale
+- `Coop/CoopPlayerContracts.cs` — cache P1/P2, `ReadCurrentStateName`, layer masks, `ResetCaches`
+- `Coop/BaseFreedomRecoveryController.cs` — 4 novas condições consultando os módulos
+- `Coop/BaseFreedomRuntimeContext.cs` — `GlobalSurfaces`, `TryGetFeature<T>`
+- `Coop/CoopOwnershipIndicatorFeature.cs` — `MarkOwnership` chamado por build e work
+- `tools/InteractionRecorderSyntaxCheck/` — 6 novos smoke tests, stubs de layer/physics
 
 ## Comandos que passaram
 
 - `dotnet build src/COTLMP.BaseFreedom/COTLMP.BaseFreedom.csproj -c Release --no-incremental` → 0/0
 - `dotnet build tools/InteractionRecorderSyntaxCheck/...` → 0 erros
-- `dotnet run --project tools/InteractionRecorderSyntaxCheck` → 25/25
+- `dotnet run --project tools/InteractionRecorderSyntaxCheck` → 31/31
 
 ## Próximo passo exato
 
-Implementar `Coop/CoopOwnershipIndicatorFeature.cs` com anchor resolver adaptativo e pool por
-instance id; adicionar API interna somente leitura em `IndependentPlantingController` para expor
-selector/owner/context sem reflection.
+Sessão real com dois jogadores. Nenhum item de implementação pendente das nove divergências.

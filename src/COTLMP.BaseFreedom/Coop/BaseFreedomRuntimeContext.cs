@@ -55,6 +55,7 @@ internal sealed class BaseFreedomRuntimeContext
         Log = log;
         Config = config;
         Players = new CoopPlayerRegistry(log);
+        GlobalSurfaces = new CoopGlobalSurfaceCoordinator(log);
         Reservations = new CoopInteractionReservationService(log);
     }
 
@@ -67,6 +68,30 @@ internal sealed class BaseFreedomRuntimeContext
     internal int SceneGeneration => FollowerSceneGeneration.Current;
 
     internal IReadOnlyList<ICoopFeature> Features => _features;
+
+    /// <summary>Global singleton UI surfaces, shared by the work and building modules.</summary>
+    internal CoopGlobalSurfaceCoordinator GlobalSurfaces { get; }
+
+    /// <summary>
+    /// Typed feature lookup, so one module can reach another without reflection and without
+    /// depending on a fragile static. Registration order does not matter: a module that starts
+    /// earlier simply gets null until the other one is registered.
+    /// </summary>
+    internal bool TryGetFeature<TFeature>(out TFeature? feature)
+        where TFeature : class, ICoopFeature
+    {
+        for (int index = 0; index < _features.Count; index++)
+        {
+            if (_features[index] is TFeature match)
+            {
+                feature = match;
+                return true;
+            }
+        }
+
+        feature = null;
+        return false;
+    }
 
     internal bool Bind()
     {
@@ -163,6 +188,7 @@ internal sealed class BaseFreedomRuntimeContext
         // therefore match nothing here, leaving them alive until the one-second sweep. No
         // reservation may cross a scene, so the boundary clears all of them outright.
         Reservations.ReleaseAllForTransition(reason);
+        GlobalSurfaces.ReleaseAll(reason);
         Players.Reset(reason);
 
         for (int index = 0; index < _features.Count; index++)
@@ -196,6 +222,7 @@ internal sealed class BaseFreedomRuntimeContext
 
         _features.Clear();
         Reservations.ReleaseAll("plugin-dispose");
+        GlobalSurfaces.ReleaseAll("plugin-dispose");
         Players.Reset("plugin-dispose");
 
         // Frees the runtime-generated sprites and textures shared by every overlay. Stock assets
@@ -232,6 +259,7 @@ internal sealed class BaseFreedomRuntimeContext
         return "features=" + _features.Count.ToString(CultureInfo.InvariantCulture) +
             " players=" + Players.BoundPlayerCount.ToString(CultureInfo.InvariantCulture) +
             " generation=" + SceneGeneration.ToString(CultureInfo.InvariantCulture) +
-            " reservations=" + Reservations.ActiveCount.ToString(CultureInfo.InvariantCulture);
+            " reservations=" + Reservations.ActiveCount.ToString(CultureInfo.InvariantCulture) +
+            " surfaces=" + GlobalSurfaces.ActiveCount.ToString(CultureInfo.InvariantCulture);
     }
 }

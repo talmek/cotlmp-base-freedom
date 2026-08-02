@@ -49,6 +49,13 @@ internal static class Program
         PromptCompletesExactlyOnce();
         TeleportRefusesWithoutValidatedGround();
 
+        GlobalSurfaceBlocksDifferentTargets();
+        GlobalSurfaceHandsOffAfterRelease();
+        GlobalSurfaceReleasesOnMenuLoss();
+        DurablePolicyIsNotJustALease();
+        TeleportRefusesWithoutLayerContracts();
+        PhysicsCacheHoldsBothPlayers();
+
         if (_failures > 0)
         {
             Console.Error.WriteLine($"Smoke tests failed: {_failures}");
@@ -521,6 +528,156 @@ internal static class Program
         Assert(
             cameraSource.Contains("HasGroundBeneath"),
             "the destination check must include a positive ground probe");
+    }
+
+    // ---- 0.18.0 global surfaces and durable lifecycles ---------------------------------------
+
+    private static CoopGlobalSurfaceCoordinator NewSurfaces()
+    {
+        return new CoopGlobalSurfaceCoordinator(new BepInEx.Logging.ManualLogSource());
+    }
+
+    // The 0.17.0 reservation was keyed by target, so two different refineries did not block each
+    // other even though they share one station menu.
+    private static void GlobalSurfaceBlocksDifferentTargets()
+    {
+        CoopGlobalSurfaceCoordinator surfaces = NewSurfaces();
+        object refineryA = new();
+        object refineryB = new();
+        object p1 = new();
+        object p2 = new();
+
+        UnityEngine.Time.unscaledTime = 10.0f;
+
+        Assert(
+            surfaces.TryAcquire(CoopGlobalSurface.StationMenu, p1, CoopPlayerSlot.Player1, refineryA),
+            "P1 opens the station menu on the first refinery");
+        Assert(
+            !surfaces.TryAcquire(CoopGlobalSurface.StationMenu, p2, CoopPlayerSlot.Player2, refineryB),
+            "P2 must be blocked on a DIFFERENT refinery: the station menu is one surface");
+        Assert(
+            surfaces.IsHeldByOther(CoopGlobalSurface.StationMenu, CoopPlayerSlot.Player2),
+            "P2 must see the surface as held by the other player");
+        Assert(
+            surfaces.GetHolder(CoopGlobalSurface.StationMenu) == CoopPlayerSlot.Player1,
+            "the holder must be reported so the busy hint can name them");
+
+        // A different surface is unaffected.
+        Assert(
+            surfaces.TryAcquire(CoopGlobalSurface.ContainerMenu, p2, CoopPlayerSlot.Player2, refineryB),
+            "a different surface must remain available to the other player");
+
+        UnityEngine.Time.unscaledTime = 0.0f;
+    }
+
+    private static void GlobalSurfaceHandsOffAfterRelease()
+    {
+        CoopGlobalSurfaceCoordinator surfaces = NewSurfaces();
+        object p1 = new();
+        object p2 = new();
+        object target = new();
+
+        UnityEngine.Time.unscaledTime = 10.0f;
+
+        surfaces.TryAcquire(CoopGlobalSurface.JobAssignmentMenu, p1, CoopPlayerSlot.Player1, target);
+
+        Assert(
+            !surfaces.Release(CoopGlobalSurface.JobAssignmentMenu, CoopPlayerSlot.Player2, "test"),
+            "a non-holder must not be able to release the surface");
+        Assert(
+            surfaces.Release(CoopGlobalSurface.JobAssignmentMenu, CoopPlayerSlot.Player1, "test"),
+            "the holder releases it");
+        Assert(
+            surfaces.TryAcquire(CoopGlobalSurface.JobAssignmentMenu, p2, CoopPlayerSlot.Player2, target),
+            "the other player may take it immediately after the handoff");
+
+        UnityEngine.Time.unscaledTime = 0.0f;
+    }
+
+    // The real release path is the menu going away, not the lease expiring.
+    private static void GlobalSurfaceReleasesOnMenuLoss()
+    {
+        CoopGlobalSurfaceCoordinator surfaces = NewSurfaces();
+        object p1 = new();
+        object target = new();
+        UnityEngine.Component menu = new();
+
+        UnityEngine.Time.unscaledTime = 10.0f;
+
+        surfaces.TryAcquire(CoopGlobalSurface.ContainerMenu, p1, CoopPlayerSlot.Player1, target);
+        surfaces.AttachMenu(CoopGlobalSurface.ContainerMenu, CoopPlayerSlot.Player1, menu);
+        Assert(surfaces.ActiveCount == 1, "surface held with a bound menu");
+
+        // The stub GameObject reports activeInHierarchy == false, which is what a closed menu looks
+        // like to UnityLiveness.IsActiveComponent.
+        surfaces.Tick();
+
+        Assert(
+            surfaces.ActiveCount == 0,
+            "losing the bound menu must release the surface without waiting for the lease");
+
+        UnityEngine.Time.unscaledTime = 0.0f;
+    }
+
+    // Guards the 0.17.0 defect where UntilStateExit / UntilCallback / UntilMenuClose were only
+    // lease lengths: the default lease must be far shorter than the recovery timeout, and the
+    // execution type must carry the concrete evidence each policy needs.
+    private static void DurablePolicyIsNotJustALease()
+    {
+        Assert(
+            CoopReservationConflictPolicy.DefaultLeaseSeconds(CoopReservationPolicy.EntryOnly) <
+            CoopReservationConflictPolicy.DefaultLeaseSeconds(CoopReservationPolicy.UntilMenuClose),
+            "an entry gate must not outlive a menu-scoped hold");
+
+        Type execution = typeof(CoopRoutineExecution);
+        const System.Reflection.BindingFlags memberFlags =
+            System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.Public |
+            System.Reflection.BindingFlags.NonPublic;
+        Assert(
+            execution.GetProperty("ActionPlayerState", memberFlags) != null &&
+            execution.GetProperty("ActionStateObserved", memberFlags) != null,
+            "UntilStateExit needs the observed action state, not just a timer");
+        Assert(
+            execution.GetProperty("Menu", memberFlags) != null,
+            "UntilMenuClose needs the bound menu instance, not just a timer");
+        Assert(
+            execution.GetProperty("CallbackFired", memberFlags) != null,
+            "UntilCallback needs a callback flag, not just a timer");
+        Assert(
+            Enum.IsDefined(typeof(CoopRoutineEndReason), CoopRoutineEndReason.TimeoutFallback),
+            "timeout must be a distinct, reportable end reason so it can be spotted in the log");
+    }
+
+    // With no resolvable ground layer nothing can be proven walkable, so no teleport may happen.
+    private static void TeleportRefusesWithoutLayerContracts()
+    {
+        // The stub LayerMask.NameToLayer always returns -1, so no mask resolves.
+        Assert(
+            !CoopPlayerContracts.HasTeleportContracts,
+            "without resolved layer masks the teleport contract must report unavailable");
+        Assert(
+            !CoopPlayerContracts.TryFindSafeSpotNear(default, out _),
+            "and no destination may be produced");
+    }
+
+    // The 0.17.0 cache had a single slot, so P1 and P2 evicted each other every evaluation.
+    private static void PhysicsCacheHoldsBothPlayers()
+    {
+        string source = System.IO.File.ReadAllText(
+            System.IO.Path.Combine(
+                RepositoryRoot(),
+                "src", "COTLMP.BaseFreedom", "Coop", "CoopPlayerContracts.cs"));
+
+        Assert(
+            source.Contains("_cachedBodyP1") && source.Contains("_cachedBodyP2"),
+            "the physics cache must hold a slot per player, not one shared slot");
+        Assert(
+            !source.Contains("_cachedBodyOwnerId"),
+            "the single-slot cache field must be gone");
+        Assert(
+            source.Contains("ResetCaches"),
+            "the cache must be droppable on scene transition");
     }
 
     private static string RepositoryRoot()

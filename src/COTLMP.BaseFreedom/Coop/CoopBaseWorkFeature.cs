@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
 using COTLMP.BaseFreedom.Followers;
@@ -21,10 +22,23 @@ namespace COTLMP.BaseFreedom.Coop;
 /// </summary>
 internal sealed class CoopBaseWorkFeature : ICoopFeature
 {
+    /// <summary>How long to wait for the interaction to move the player into its action state.</summary>
+    private const float StateObservationWindowSeconds = 1.0f;
+
+    /// <summary>How long to wait for the global menu this action should have opened.</summary>
+    private const float MenuObservationWindowSeconds = 1.5f;
+
+    /// <summary>Recovery net for an end signal that never arrives. Never the intended path.</summary>
+    private const float FallbackTimeoutSeconds = 180.0f;
+
     private static CoopBaseWorkFeature? _active;
 
     private readonly BaseFreedomRuntimeContext _context;
     private readonly CoopRoutineRegistry _registry = new();
+    private readonly CoopGlobalSurfaceCoordinator _surfaces;
+    private readonly Dictionary<CoopExecutionKey, CoopRoutineExecution> _executions = new(4);
+    private readonly List<CoopExecutionKey> _finishedBuffer = new(4);
+    private int _executionIds;
 
     private int _concurrentGrants;
     private int _exclusiveGrants;
@@ -35,6 +49,7 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
     internal CoopBaseWorkFeature(BaseFreedomRuntimeContext context)
     {
         _context = context;
+        _surfaces = context.GlobalSurfaces;
     }
 
     public string FeatureId => "BF-WORK";
@@ -116,9 +131,172 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
         // because a Type does not change across scenes.
     }
 
+    /// <summary>
+    /// Observes the real end signal of every durable execution.
+    ///
+    /// This is what replaced the 30/45/120 second leases: the reservation now lives exactly as long
+    /// as the evidence says the action does. The lease behind it is a recovery net for a signal that
+    /// never arrives, not the lifecycle.
+    /// </summary>
     public void Tick()
     {
-        // Entirely event driven. Reservation expiry is handled by the reservation service sweep.
+        _surfaces.Tick();
+
+        if (_executions.Count == 0)
+        {
+            return;
+        }
+
+        float now = Time.unscaledTime;
+        _finishedBuffer.Clear();
+
+        foreach (KeyValuePair<CoopExecutionKey, CoopRoutineExecution> pair in _executions)
+        {
+            CoopRoutineExecution execution = pair.Value;
+
+            if (execution.IsStale)
+            {
+                execution.EndReason = !UnityLiveness.IsAlive(execution.Owner)
+                    ? CoopRoutineEndReason.OwnerDestroyed
+                    : CoopRoutineEndReason.TargetDestroyed;
+                _finishedBuffer.Add(pair.Key);
+                continue;
+            }
+
+            // Capture the state the interaction moved the player into, once, on the first tick
+            // after the stock body ran. Until then UntilStateExit cannot conclude anything.
+            if (execution.ReservationPolicy == CoopReservationPolicy.UntilStateExit &&
+                !execution.ActionStateObserved)
+            {
+                string? current = CoopPlayerContracts.ReadCurrentStateName(execution.Owner);
+                if (current != null &&
+                    !string.Equals(current, execution.InitialPlayerState, StringComparison.Ordinal))
+                {
+                    execution.ActionPlayerState = current;
+                    execution.ActionStateObserved = true;
+                }
+                else if (now - execution.CreatedAt > StateObservationWindowSeconds)
+                {
+                    // The interaction never changed the player's state, so there is nothing to wait
+                    // for; treat the entry as the whole action.
+                    execution.EndReason = CoopRoutineEndReason.EntryReturned;
+                    _finishedBuffer.Add(pair.Key);
+                }
+
+                continue;
+            }
+
+            // Bind the menu this action opened, once, so UntilMenuClose has something to watch.
+            if (execution.ReservationPolicy == CoopReservationPolicy.UntilMenuClose &&
+                execution.Menu == null)
+            {
+                object? menu = CoopMenuContracts.FindActiveMenuFor(execution.GlobalSurface);
+                if (menu != null)
+                {
+                    execution.Menu = menu;
+                    _surfaces.AttachMenu(execution.GlobalSurface, execution.Slot, menu);
+                }
+                else if (now - execution.CreatedAt > MenuObservationWindowSeconds)
+                {
+                    execution.EndReason = CoopRoutineEndReason.EntryReturned;
+                    _finishedBuffer.Add(pair.Key);
+                }
+
+                continue;
+            }
+
+            if (execution.Adapter.IsCompleted(execution))
+            {
+                execution.EndReason = execution.ReservationPolicy switch
+                {
+                    CoopReservationPolicy.UntilStateExit => CoopRoutineEndReason.StateExited,
+                    CoopReservationPolicy.UntilCallback => execution.CallbackWasCancellation
+                        ? CoopRoutineEndReason.Cancelled
+                        : CoopRoutineEndReason.CallbackFired,
+                    CoopReservationPolicy.UntilMenuClose => CoopRoutineEndReason.MenuClosed,
+                    _ => CoopRoutineEndReason.EntryReturned
+                };
+
+                _finishedBuffer.Add(pair.Key);
+                continue;
+            }
+
+            // Recovery net only: a signal that never arrives must not hold the object forever.
+            if (now - execution.CreatedAt >= FallbackTimeoutSeconds)
+            {
+                execution.EndReason = CoopRoutineEndReason.TimeoutFallback;
+                _finishedBuffer.Add(pair.Key);
+                continue;
+            }
+
+            _context.Reservations.Refresh(
+                execution.Interaction,
+                execution.Slot,
+                execution.ReservationKind);
+        }
+
+        for (int index = 0; index < _finishedBuffer.Count; index++)
+        {
+            CloseExecution(_finishedBuffer[index]);
+        }
+
+        _finishedBuffer.Clear();
+    }
+
+    private void CloseExecution(CoopExecutionKey key)
+    {
+        if (!_executions.TryGetValue(key, out CoopRoutineExecution execution))
+        {
+            return;
+        }
+
+        _executions.Remove(key);
+        execution.Completed = true;
+
+        _context.Reservations.Release(
+            execution.Interaction,
+            execution.Slot,
+            execution.ReservationKind);
+
+        if (execution.GlobalSurface != CoopGlobalSurface.None)
+        {
+            _surfaces.Release(
+                execution.GlobalSurface,
+                execution.Slot,
+                execution.EndReason.ToString());
+        }
+
+        if (execution.EndReason == CoopRoutineEndReason.TimeoutFallback)
+        {
+            _context.Log.LogWarning(
+                "[BF-WORK] EXECUTION_TIMEOUT id=" +
+                execution.ExecutionId.ToString(CultureInfo.InvariantCulture) +
+                " adapter=" + execution.Adapter.AdapterId +
+                " policy=" + execution.ReservationPolicy +
+                " behavior=released-as-recovery");
+        }
+        else
+        {
+            OperationalLog.Detail(
+                _context.Log,
+                "[BF-WORK] EXECUTION_CLOSE id=" +
+                execution.ExecutionId.ToString(CultureInfo.InvariantCulture) +
+                " reason=" + execution.EndReason);
+        }
+    }
+
+    /// <summary>Tells the ownership feature to mark a target as busy for the refused player.</summary>
+    private void PublishBusyOwnership(object interaction, CoopPlayerSlot holder)
+    {
+        if (holder == CoopPlayerSlot.None)
+        {
+            return;
+        }
+
+        if (_context.TryGetFeature(out CoopOwnershipIndicatorFeature? indicators))
+        {
+            indicators!.MarkOwnership(interaction, holder, "busy-target");
+        }
     }
 
     /// <summary>
@@ -157,9 +335,25 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
             return true;
         }
 
-        if (adapter != null && !adapter.CanBegin(interaction!, owner!, slot))
+        CoopRoutineContext context = new(interaction!, owner!, slot, active._surfaces);
+
+        if (adapter != null && !adapter.CanBegin(context))
         {
-            return true;
+            // A global surface is held by the other player. Refuse entry, name the holder, and let
+            // this player keep walking with their own prompt intact.
+            active._serializedRefusals++;
+
+            CoopPlayerSlot surfaceHolder = active._surfaces.GetHolder(adapter.GlobalSurface);
+            OperationalLog.Throttled(
+                active._context.Log,
+                "work-surface:" + adapter.GlobalSurface,
+                "[BF-WORK] SURFACE_BUSY owner=" + CoopPlayerRegistry.DescribeSlot(slot) +
+                " surface=" + adapter.GlobalSurface +
+                " heldBy=" + CoopPlayerRegistry.DescribeSlot(surfaceHolder) +
+                " behavior=wait-for-other-player");
+
+            active.PublishBusyOwnership(interaction!, surfaceHolder);
+            return false;
         }
 
         CoopReservationKind kind;
@@ -217,6 +411,17 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
             return false;
         }
 
+        // A family bound to a global surface also claims that surface, so a different object of the
+        // same family cannot be opened by the other player.
+        CoopGlobalSurface surface = adapter?.GlobalSurface ?? CoopGlobalSurface.None;
+        if (surface != CoopGlobalSurface.None &&
+            !active._surfaces.TryAcquire(surface, owner, slot, interaction))
+        {
+            active._context.Reservations.Release(interaction, slot, kind);
+            active._serializedRefusals++;
+            return false;
+        }
+
         active._exclusiveGrants++;
 
         OperationalLog.Detail(
@@ -224,16 +429,19 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
             "[BF-WORK] BEGIN owner=" + CoopPlayerRegistry.DescribeSlot(slot) +
             " adapter=" + (adapter?.AdapterId ?? "fallback") +
             " kind=" + kind + " policy=" + policy +
+            " surface=" + surface +
             " target=" + CoopInteractionContracts.DescribeInteraction(interaction));
 
-        __state = new WorkCallState(interaction, slot, kind, policy);
+        __state = new WorkCallState(interaction, owner, slot, kind, policy, surface, adapter);
         return true;
     }
 
     /// <summary>
-    /// Single completion edge. An EntryOnly reservation is released here; a durable one is left in
-    /// place and expires on its own lease or is dropped by the scene boundary, because the action it
-    /// guards outlives the stock entry call.
+    /// Single completion edge for the entry call.
+    ///
+    /// EntryOnly is released here. A durable policy instead registers an execution, whose real end
+    /// signal — state exit, callback or menu close — is observed in <see cref="Tick"/>. The lease is
+    /// only a recovery net behind that.
     /// </summary>
     private static Exception? WorkFinalizer(Exception? __exception, WorkCallState __state)
     {
@@ -248,14 +456,66 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
             return __exception;
         }
 
-        bool releaseNow = __state.Policy == CoopReservationPolicy.EntryOnly || __exception != null;
-
-        if (releaseNow)
+        if (__exception != null || __state.Policy == CoopReservationPolicy.EntryOnly)
         {
-            active._context.Reservations.Release(__state.Interaction, __state.Slot, __state.Kind);
+            active.ReleaseImmediate(__state, __exception != null
+                ? CoopRoutineEndReason.Cancelled
+                : CoopRoutineEndReason.EntryReturned);
+            return __exception;
         }
 
+        active.RegisterExecution(__state);
         return __exception;
+    }
+
+    /// <summary>Releases everything the entry call took, without going through the registry.</summary>
+    private void ReleaseImmediate(WorkCallState state, CoopRoutineEndReason reason)
+    {
+        _context.Reservations.Release(state.Interaction, state.Slot, state.Kind);
+
+        if (state.Surface != CoopGlobalSurface.None)
+        {
+            _surfaces.Release(state.Surface, state.Slot, reason.ToString());
+        }
+    }
+
+    /// <summary>
+    /// Starts tracking a durable action. The state the interaction moved the player into is not
+    /// known yet — the stock body has only just returned — so it is captured on the next tick.
+    /// </summary>
+    private void RegisterExecution(WorkCallState state)
+    {
+        if (state.Adapter == null || state.Interaction == null || state.Owner == null)
+        {
+            ReleaseImmediate(state, CoopRoutineEndReason.EntryReturned);
+            return;
+        }
+
+        int targetId = UnityLiveness.GetObjectId(state.Interaction);
+        CoopExecutionKey key = new(targetId, state.Slot);
+
+        CoopRoutineExecution execution = new(
+            ++_executionIds,
+            state.Adapter,
+            state.Interaction,
+            targetId,
+            state.Owner,
+            state.Slot,
+            state.Kind,
+            state.Policy,
+            state.Surface,
+            CoopPlayerContracts.ReadCurrentStateName(state.Owner),
+            Time.unscaledTime);
+
+        _executions[key] = execution;
+        state.Adapter.OnStarted(execution);
+
+        OperationalLog.Detail(
+            _context.Log,
+            "[BF-WORK] EXECUTION_OPEN id=" +
+            execution.ExecutionId.ToString(CultureInfo.InvariantCulture) +
+            " owner=" + CoopPlayerRegistry.DescribeSlot(state.Slot) +
+            " policy=" + state.Policy);
     }
 
     private static bool ReadCanMultiplePlayersInteract(object interaction)
@@ -264,15 +524,44 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
     }
 
     /// <summary>Recovery hook: reservations whose target died are orphans.</summary>
+    /// <summary>Recovery hook: durable executions whose target, owner or generation died.</summary>
     internal int ValidateRuntimeState()
     {
-        return 0;
+        int invalid = 0;
+
+        foreach (KeyValuePair<CoopExecutionKey, CoopRoutineExecution> pair in _executions)
+        {
+            if (pair.Value.IsStale)
+            {
+                invalid++;
+            }
+        }
+
+        return invalid + _surfaces.CountInvalid();
     }
 
-    /// <summary>Recovery hook: the reservation sweep owns the actual release.</summary>
+    /// <summary>Recovery hook: close every stale execution through the normal exit path.</summary>
     internal int ReleaseInvalidState()
     {
-        return _context.Reservations.ReleaseAllForScene("work-recovery");
+        _finishedBuffer.Clear();
+
+        foreach (KeyValuePair<CoopExecutionKey, CoopRoutineExecution> pair in _executions)
+        {
+            if (pair.Value.IsStale)
+            {
+                pair.Value.EndReason = CoopRoutineEndReason.Recovery;
+                _finishedBuffer.Add(pair.Key);
+            }
+        }
+
+        int released = _finishedBuffer.Count;
+        for (int index = 0; index < _finishedBuffer.Count; index++)
+        {
+            CloseExecution(_finishedBuffer[index]);
+        }
+
+        _finishedBuffer.Clear();
+        return released + _surfaces.Tick();
     }
 
     private readonly struct WorkCallState
@@ -281,21 +570,30 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
 
         internal WorkCallState(
             object? interaction,
+            object? owner,
             CoopPlayerSlot slot,
             CoopReservationKind kind,
-            CoopReservationPolicy policy)
+            CoopReservationPolicy policy,
+            CoopGlobalSurface surface,
+            ICoopRoutineAdapter? adapter)
         {
             Interaction = interaction;
+            Owner = owner;
             Slot = slot;
             Kind = kind;
             Policy = policy;
+            Surface = surface;
+            Adapter = adapter;
             Active = true;
         }
 
         internal object? Interaction { get; }
+        internal object? Owner { get; }
         internal CoopPlayerSlot Slot { get; }
         internal CoopReservationKind Kind { get; }
         internal CoopReservationPolicy Policy { get; }
+        internal CoopGlobalSurface Surface { get; }
+        internal ICoopRoutineAdapter? Adapter { get; }
         internal bool Active { get; }
     }
 }

@@ -127,6 +127,9 @@ internal sealed class SmartCameraAssistFeature : ICoopFeature
     {
         HideIndicator(ref _player1Indicator);
         HideIndicator(ref _player2Indicator);
+
+        // The player objects are replaced across a scene change, so the physics cache must go too.
+        CoopPlayerContracts.ResetCaches();
         _player1Offscreen = false;
         _player2Offscreen = false;
         _unreachableSince = 0.0f;
@@ -348,6 +351,15 @@ internal sealed class SmartCameraAssistFeature : ICoopFeature
         object? moved = _context.Players.GetPlayer(movedSlot);
         if (moved == null || !CoopPlayerContracts.IsInFreeMovementState(moved))
         {
+            return;
+        }
+
+        if (!CoopPlayerContracts.HasTeleportContracts)
+        {
+            OperationalLog.Throttled(
+                _context.Log,
+                "camera-teleport-nocontract",
+                "[BF-CAMERA] RECOVERY_TELEPORT_SKIPPED reason=layer-contracts-unresolved");
             return;
         }
 
