@@ -60,6 +60,20 @@ jogador nunca é tomado. Menus que expõem o próprio `playerFarming` só se vin
 `UIItemSelectorOverlayController.OnHideCompleted`, aresta terminal do próprio overlay. Sem esse patch
 a policy degrada para `UntilMenuClose` e o motivo é registrado no start.
 
+### Uma execução durável por (alvo, jogador)
+
+Antes de registrar, o slot é inspecionado:
+
+- **execução viva** → a nova entrada é **recusada** (`DUPLICATE_EXECUTION_REFUSED`). Só o que a
+  chamada recusada pegou é devolvido: o snapshot volta ao pool, e a superfície só é liberada se foi
+  a chamada recusada que colocou outro holder nela. Reserva, superfície, menu owner e callbacks da
+  execução existente ficam intactos;
+- **execução inválida** → fechada por `CloseExecution` (`STALE_EXECUTION_REPLACED`), liberando os
+  tokens dela uma única vez, e só então a nova é registrada.
+
+O slot nunca é sobrescrito por atribuição direta sobre uma execução viva. Cada execução mantém o
+próprio `ExecutionId` para diagnóstico.
+
 ## Superfícies globais
 
 `CoopGlobalSurfaceCoordinator` bloqueia por **superfície**, não por objeto: com a cozinha aberta,

@@ -1,4 +1,4 @@
-# Matriz de teste — expansão cooperativa 0.19.0
+# Matriz de teste — expansão cooperativa 0.19.1
 
 Dois jogadores locais, Player 1 e Player 2. Nada nesta matriz foi executado.
 
@@ -150,3 +150,19 @@ Positivos: `EXPANSION_STARTED`, `PLAYERS_BOUND`, `PING PLACED`, `OFFSCREEN`, `SE
 
 Negativos: `START_FAILED`, `TICK_FAILED`, `SCENE_RELEASE_FAILED`, `MARKER_FAILED`,
 `RESERVATION_FAILED`, `RECOVERY_FAILED`, `OWNER_SCOPE_FAILED`, `NullReferenceException`.
+
+## Prioridade 10 — correções da 0.19.1
+
+| # | Cenário | Esperado |
+|---|---|---|
+| X1 | P1 e P2 abrem o catálogo quase juntos; a janela de P2 aparece primeiro | Cada janela fica com o seu dono (`MENU_BOUND … resolution=coroutine-context`) |
+| X2 | Repetir X1 invertendo a ordem de aparição | Idem |
+| X3 | Entrar no modo demolir e mover um prédio a partir do cursor | `MOVE_BEGIN` com owner, não `MOVE_OWNER_UNRESOLVED` |
+| X4 | Cancelar o preview no modo unificado | Volta ao catálogo, uma janela só |
+| X5 | Confirmar no modo unificado | Volta ao catálogo, uma janela só |
+| X6 | Cancelar já estando no catálogo | Catálogo fecha e a sessão encerra |
+| X7 | P1 dono de um alvo; P2 tenta; esperar 3 s | Hint some e o badge de P1 reaparece |
+| X8 | P1 solta o alvo enquanto o hint de P2 está visível | Hint continua até expirar; depois nada é desenhado |
+| X9 | Mesmo jogador reentra num trabalho durável já em andamento | `DUPLICATE_EXECUTION_REFUSED`; a execução original continua |
+| X10 | Badge com o jogo em resolução diferente da nativa | Badge no canto do overlay, inteiro na tela |
+| X11 | Alvo de marcador perto da borda da tela | Marcador permanece inteiramente visível |

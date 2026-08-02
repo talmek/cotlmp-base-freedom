@@ -2,6 +2,47 @@
 
 ## Etapa atual
 
+0.19.1. Sprint corretiva final antes do teste real. Seis divergências da 0.19.0, todas sobre
+atribuir um sinal stock por busca em vez de pela chamada que o produziu.
+
+### Contratos encontrados na 0.19.1
+
+**Callers reais de `PlacementRegion.PlayMove`** — apenas dois, ambos dentro das coroutines de
+posicionamento do próprio `PlacementRegion` (`PlaceObject` e `PlaceObject_o`), no ramo de demolição:
+
+```csharp
+ClearPrefabs();          // o nosso sinal de término roda PRIMEIRO
+StopAllCoroutines();
+PlayMove(hoveredStructure);
+```
+
+Era essa ordem que fazia o move chegar sem operação cooperativa. As duas coroutines agora abrem
+`BuilderCallbackScope` por `MoveNext`.
+
+**Correlação da coroutine do catálogo** — `OnInteract` cria o contexto, o postfix de `OpenBuildMenu`
+o liga ao enumerator recém-criado (`ConditionalWeakTable`), cada `MoveNext` abre
+`BuilderMenuCreationScope`, e `UIBuildMenuController.Show` lê dali a abertura exata.
+
+### Alterado na 0.19.1
+
+- `Coop/CoopPlacementOperation.cs` — `CoopPlacementEndReason`, `BuilderMenuOpenContext`,
+  `BuilderMenuCreationScope`
+- `Coop/CoopBuildingFeature.cs` — `PatchCatalogCoroutine`, `PatchPlacementLoop`, binding por
+  contexto (heurística da primeira sessão sem menu removida), `MOVE_OWNER_UNRESOLVED`,
+  `EndOperation` com motivo explícito, deduplicação de sinais por frame, reabertura com contexto novo
+- `Coop/CoopOwnershipIndicatorFeature.cs` — `_busyHints` separado de `_publications`,
+  `ClearBusyHint`, `ExpireBusyHints`, `HideVisualsFor`, marcador único por alvo, `AnchorToCorner` /
+  `AnchorToCentre`, `ClampToCanvas`, conversão por `ScreenPointToLocalPointInRectangle`
+- `Coop/CoopBaseWorkFeature.cs` — guarda de duplicidade antes de escrever no slot,
+  `ReleaseDuplicateEntry`, `DUPLICATE_EXECUTION_REFUSED`, `STALE_EXECUTION_REPLACED`
+- `README.md` — cabeçalho reparado (uma edição da sessão anterior o havia corrompido)
+- `tools/InteractionRecorderSyntaxCheck/` — 19 testes novos; stub de `RectTransform` com
+  `anchorMin`/`anchorMax`/`pivot`
+
+---
+
+## Etapa anterior
+
 0.19.0. As doze divergências da 0.18.0 foram tratadas. Sessão estritamente corretiva: nenhuma
 funcionalidade nova.
 

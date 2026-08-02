@@ -8,7 +8,7 @@ Fonte: `analysis-local/decompiled/Assembly-CSharp`. Todos resolvidos por nome um
 | Membro | Uso no mod | Patch |
 | --- | --- | --- |
 | `OnInteract(StateMachine)` | início da sessão + reserva da região | prefix + finalizer |
-| `OpenBuildMenu()` (coroutine) | reabertura real do catálogo no modo unificado | invocada |
+| `OpenBuildMenu()` (coroutine) | correlaciona cada janela com a abertura que a produziu; também é o caminho de reabertura no modo unificado | postfix + `MoveNext` |
 | `PlaceBuilding(StructureBrain.TYPES)` | adquire `BuildCatalog` e registra a operação antes de `Play` | prefix + finalizer |
 | `Cancel()` | cancelamento em dois níveis | prefix + finalizer |
 
@@ -34,6 +34,7 @@ PlaceBuilding -> placementRegion.StructureType = t; placementRegion.Play(pos);
 | `Structure CurrentStructureToMove` | recovery: estrutura desativada sem move ativo |
 | `void Play(Vector3)` | colocação nova — precedida pela aquisição de `BuildCatalog` |
 | `void PlayMove(Structure)` | movimentação — prefix captura a pose original e adquire o cursor |
+| `IEnumerator PlaceObject()` / `PlaceObject_o()` | loop de posicionamento; os **únicos** callers de `PlayMove`. O `MoveNext` abre o escopo do dono, então o move iniciado de dentro do cursor tem owner |
 | `static event BuildingEvent OnBuildingPlaced` | **confirmação** |
 | `void ClearPrefabs()` | **único sinal de término**; `CurrentMode = None` e reativação |
 
@@ -46,6 +47,21 @@ PlaceBuilding -> placementRegion.StructureType = t; placementRegion.Play(pos);
 
 `UIMenuBase.Hide` é público e não virtual na base; aplicar patch nela instrumentaria **todos** os
 menus do jogo. Por isso o patch é feito no tipo concreto.
+
+Callers reais de `PlayMove`, ambos dentro dessas coroutines, no ramo de demolição:
+
+```csharp
+Structure hoveredStructure = GetHoveredStructure();
+if ((bool)hoveredStructure && hoveredStructure.Structure_Info.CanBeMoved)
+{
+    ClearPrefabs();          // nosso sinal de término roda PRIMEIRO
+    StopAllCoroutines();
+    PlayMove(hoveredStructure);
+    yield break;
+}
+```
+
+Era exatamente essa ordem que fazia o move chegar sem operação cooperativa.
 
 ## Superfície global
 

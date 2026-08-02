@@ -49,12 +49,23 @@ normal do mod, em que os dois têm catálogo aberto.
 
 O owner viaja por dois caminhos concretos:
 
-1. **Instância de menu.** `UIBuildMenuController.Show` associa `menu instance id → builder session`.
-2. **`BuilderCallbackScope`.** Escopo `[ThreadStatic]` por profundidade, aberto em volta da chamada
-   stock. `PlaceBuilding` e `PlayMove` leem o owner de `BuilderCallbackScope.Current`.
+1. **Contexto de abertura por coroutine.** `OpenBuildMenu` é uma coroutine, então a janela aparece
+   frames depois. `OnInteract` cria um `BuilderMenuOpenContext`; o postfix de `OpenBuildMenu` liga
+   esse contexto ao enumerator que o stock acabou de construir (`ConditionalWeakTable`); cada
+   `MoveNext` desse enumerator abre `BuilderMenuCreationScope` **só durante a chamada**; e
+   `UIBuildMenuController.Show` lê dali a abertura exata. Duas aberturas intercaladas mantêm seus
+   donos mesmo quando a janela do segundo jogador surge primeiro.
+2. **`BuilderCallbackScope`.** Escopo `[ThreadStatic]` por profundidade. `PlaceBuilding` o abre em
+   volta da chamada stock; as coroutines de posicionamento do `PlacementRegion` (`PlaceObject` e
+   `PlaceObject_o`) o abrem por `MoveNext`, que é o que dá owner ao `PlayMove` disparado de dentro
+   do cursor.
 
-O escopo é idempotente por profundidade, restaurado em finalizer, seguro sob exceção, e vazio fora
-de uma chamada — nunca há um owner residual para adivinhar.
+Os dois escopos são idempotentes por profundidade, restaurados em finalizer, seguros sob exceção, e
+vazios fora de uma chamada — nunca há um owner residual para adivinhar, e nenhum atravessa frames.
+
+Um `PlayMove` cooperativo que ainda assim não puder ser atribuído é **recusado**
+(`MOVE_OWNER_UNRESOLVED`), preservando a estrutura e os dois catálogos. O caminho stock só permanece
+quando não há dois jogadores ou não há sessão cooperativa aberta.
 
 ## Ciclo de vida da operação
 
@@ -72,17 +83,20 @@ Só uma operação pode estar em `Positioning` ou `Confirming` (`HoldsCursor`).
 | `PlacementRegion.OnBuildingPlaced` (evento estático) | confirmação — `Confirmed = true` |
 | `PlacementRegion.ClearPrefabs` | fim do uso do cursor: `CurrentMode = None`, estrutura reativada |
 
-`ClearPrefabs` é o **único** sinal de término, e cobre confirmação e cancelamento. A decisão de
-restaurar não depende do caminho de saída, e sim de `Confirmed`:
+`ClearPrefabs` é o **único** sinal de término, e cobre confirmação e cancelamento. A pose restaurada
+depende de `Confirmed`; o que acontece **depois** depende do motivo de saída
+(`CoopPlacementEndReason`), porque confirmar e cancelar um preview levam ao mesmo lugar, e fechar o
+catálogo não:
 
-| Situação | Pose |
-| --- | --- |
-| confirmado | mantém a nova posição |
-| cancelado | restaura posição, rotação e `activeSelf` |
-| troca de cena durante o movimento | restaura |
-| recovery | restaura se não confirmado |
-| exceção | restaura |
-| `Dispose` do plugin | restaura |
+| Motivo | Pose | Modo unificado |
+| --- | --- | --- |
+| `Confirmed` | mantém a nova posição | volta ao catálogo |
+| `PreviewCancelled` | restaura posição, rotação e `activeSelf` | volta ao catálogo |
+| `CatalogClosed` | restaura se for move | encerra a sessão |
+| `SceneTransition` | restaura | encerra |
+| `Recovery` | restaura se não confirmado | encerra |
+| `Failed` (exceção) | restaura | encerra |
+| `Dispose` | restaura | encerra |
 
 A pose original (`OriginalPosition`, `OriginalRotation`, `OriginalActiveState`) é capturada no prefix
 de `PlayMove`, antes de o stock desativar o objeto.
@@ -109,7 +123,13 @@ Cancelamento em dois níveis:
 1. durante preview/movimento → cancela o preview e volta ao catálogo;
 2. no catálogo → fecha o catálogo e encerra a sessão.
 
-O cancelamento stock continua sendo chamado nos dois casos.
+O cancelamento stock continua sendo chamado nos dois casos. O stock emite `ClearPrefabs` **e**
+`Interaction_PlacementRegion.Cancel` na mesma cadeia, então um conjunto por frame faz o segundo
+sinal virar no-op: uma única cancelação nunca abre duas janelas nem encerra a sessão ao mesmo tempo
+em que reabre o catálogo.
+
+Uma reabertura recebe um contexto de abertura novo, ligado à mesma sessão, então a janela reaberta é
+atribuída exatamente como a primeira.
 
 ## `Time.timeScale` por menu
 
