@@ -26,6 +26,8 @@
       stops the stubs from turning into a copy of the game.
     -->
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerSessionRuntime.cs" Link="FollowerSessionRuntime.cs" />
+    <!-- Whole cooperative expansion: every feature must keep compiling against the stubs. -->
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Coop\*.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerSceneTransitionController.cs" Link="FollowerSceneTransitionController.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Diagnostics\InteractionRecorder.cs" Link="InteractionRecorder.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Diagnostics\TargetedMethodTracer.cs" Link="TargetedMethodTracer.cs" />

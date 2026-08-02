@@ -561,6 +561,34 @@ internal static class NavigatorOwnershipCoordinator
     }
 
     /// <summary>
+    /// True when the navigator holds a selectable the stock navigation could not safely
+    /// dereference. Read-only; used by the recovery controller to observe without mutating.
+    /// </summary>
+    internal static bool HasInvalidSelectable()
+    {
+        if (!_bound || _currentSelectableField == null)
+        {
+            return false;
+        }
+
+        object? navigator = ResolveNavigator();
+        if (navigator == null)
+        {
+            return false;
+        }
+
+        try
+        {
+            object? selectable = _currentSelectableField.GetValue(navigator);
+            return selectable != null && !IsSelectableUsable(selectable);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Clears <c>_currentSelectable</c> only when it no longer points at something the stock
     /// navigation can safely dereference. Leaving a destroyed or hidden selectable installed is what
     /// makes a later NavigateToNew raise a NullReferenceException inside an info card.

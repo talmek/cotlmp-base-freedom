@@ -20,6 +20,27 @@ internal sealed class PluginConfig
         ConfigEntry<bool> independentPlantingEnabled,
         ConfigEntry<bool> independentFollowerInteractionsEnabled,
         ConfigEntry<bool> verboseOperationalLogging,
+        ConfigEntry<bool> automaticRecoveryEnabled,
+        ConfigEntry<float> recoveryCheckIntervalSeconds,
+        ConfigEntry<float> recoveryInvalidStateTimeoutSeconds,
+        ConfigEntry<bool> emergencyRecoveryHotkeyEnabled,
+        ConfigEntry<bool> ownershipIndicatorsEnabled,
+        ConfigEntry<bool> ownershipShowPlayerLabel,
+        ConfigEntry<bool> ownershipShowOwnerOutline,
+        ConfigEntry<bool> independentPromptsEnabled,
+        ConfigEntry<bool> coopBuildingEnabled,
+        ConfigEntry<bool> unifiedBuildEditMode,
+        ConfigEntry<bool> independentBaseWorkEnabled,
+        ConfigEntry<bool> enhancedTransitionsEnabled,
+        ConfigEntry<bool> transitionNotificationEnabled,
+        ConfigEntry<float> transitionGraceSeconds,
+        ConfigEntry<bool> coopPingEnabled,
+        ConfigEntry<float> pingDurationSeconds,
+        ConfigEntry<float> pingCooldownSeconds,
+        ConfigEntry<bool> enhancedCameraEnabled,
+        ConfigEntry<bool> offscreenIndicatorsEnabled,
+        ConfigEntry<bool> softLeashEnabled,
+        ConfigEntry<bool> recoveryTeleportEnabled,
         ConfigEntry<bool> cameraEnabled,
         ConfigEntry<float> cameraMaximumDistance,
         ConfigEntry<float> cameraSeparationDeadZone,
@@ -42,6 +63,27 @@ internal sealed class PluginConfig
         IndependentPlantingEnabled = independentPlantingEnabled;
         IndependentFollowerInteractionsEnabled = independentFollowerInteractionsEnabled;
         VerboseOperationalLogging = verboseOperationalLogging;
+        AutomaticRecoveryEnabled = automaticRecoveryEnabled;
+        RecoveryCheckIntervalSeconds = recoveryCheckIntervalSeconds;
+        RecoveryInvalidStateTimeoutSeconds = recoveryInvalidStateTimeoutSeconds;
+        EmergencyRecoveryHotkeyEnabled = emergencyRecoveryHotkeyEnabled;
+        OwnershipIndicatorsEnabled = ownershipIndicatorsEnabled;
+        OwnershipShowPlayerLabel = ownershipShowPlayerLabel;
+        OwnershipShowOwnerOutline = ownershipShowOwnerOutline;
+        IndependentPromptsEnabled = independentPromptsEnabled;
+        CoopBuildingEnabled = coopBuildingEnabled;
+        UnifiedBuildEditMode = unifiedBuildEditMode;
+        IndependentBaseWorkEnabled = independentBaseWorkEnabled;
+        EnhancedTransitionsEnabled = enhancedTransitionsEnabled;
+        TransitionNotificationEnabled = transitionNotificationEnabled;
+        TransitionGraceSeconds = transitionGraceSeconds;
+        CoopPingEnabled = coopPingEnabled;
+        PingDurationSeconds = pingDurationSeconds;
+        PingCooldownSeconds = pingCooldownSeconds;
+        EnhancedCameraEnabled = enhancedCameraEnabled;
+        OffscreenIndicatorsEnabled = offscreenIndicatorsEnabled;
+        SoftLeashEnabled = softLeashEnabled;
+        RecoveryTeleportEnabled = recoveryTeleportEnabled;
         CameraEnabled = cameraEnabled;
         CameraMaximumDistance = cameraMaximumDistance;
         CameraSeparationDeadZone = cameraSeparationDeadZone;
@@ -65,6 +107,27 @@ internal sealed class PluginConfig
     internal ConfigEntry<bool> IndependentPlantingEnabled { get; }
     internal ConfigEntry<bool> IndependentFollowerInteractionsEnabled { get; }
     internal ConfigEntry<bool> VerboseOperationalLogging { get; }
+    internal ConfigEntry<bool> AutomaticRecoveryEnabled { get; }
+    internal ConfigEntry<float> RecoveryCheckIntervalSeconds { get; }
+    internal ConfigEntry<float> RecoveryInvalidStateTimeoutSeconds { get; }
+    internal ConfigEntry<bool> EmergencyRecoveryHotkeyEnabled { get; }
+    internal ConfigEntry<bool> OwnershipIndicatorsEnabled { get; }
+    internal ConfigEntry<bool> OwnershipShowPlayerLabel { get; }
+    internal ConfigEntry<bool> OwnershipShowOwnerOutline { get; }
+    internal ConfigEntry<bool> IndependentPromptsEnabled { get; }
+    internal ConfigEntry<bool> CoopBuildingEnabled { get; }
+    internal ConfigEntry<bool> UnifiedBuildEditMode { get; }
+    internal ConfigEntry<bool> IndependentBaseWorkEnabled { get; }
+    internal ConfigEntry<bool> EnhancedTransitionsEnabled { get; }
+    internal ConfigEntry<bool> TransitionNotificationEnabled { get; }
+    internal ConfigEntry<float> TransitionGraceSeconds { get; }
+    internal ConfigEntry<bool> CoopPingEnabled { get; }
+    internal ConfigEntry<float> PingDurationSeconds { get; }
+    internal ConfigEntry<float> PingCooldownSeconds { get; }
+    internal ConfigEntry<bool> EnhancedCameraEnabled { get; }
+    internal ConfigEntry<bool> OffscreenIndicatorsEnabled { get; }
+    internal ConfigEntry<bool> SoftLeashEnabled { get; }
+    internal ConfigEntry<bool> RecoveryTeleportEnabled { get; }
     internal ConfigEntry<bool> CameraEnabled { get; }
     internal ConfigEntry<float> CameraMaximumDistance { get; }
     internal ConfigEntry<float> CameraSeparationDeadZone { get; }
@@ -90,6 +153,38 @@ internal sealed class PluginConfig
             config.Bind("Independent Planting", "Enabled", false, "Mantém os seletores de sementes e fertilizante independentes por jogador. Limitação conhecida: pode ocorrer uma breve pausa ao confirmar a escolha."),
             config.Bind("Independent Follower Interactions", "Enabled", false, "Mantém interações cotidianas com seguidores locais ao iniciador, com câmera compartilhada. Quests, tutoriais, level-up e sequências cinematográficas continuam no fluxo original."),
             config.Bind("Logging", "VerboseOperationalLogging", false, "Registra cada evento operacional das interações locais, incluindo supressões repetitivas. Mantenha desligado durante o uso normal; startup, avisos, erros, transições de cena e resumos de sessão continuam sendo registrados."),
+
+            // Expansão cooperativa 0.15.0. Todos os módulos experimentais nascem desligados; use
+            // tools/configure-coop-expansion.ps1 para habilitar por módulo ou em conjunto.
+            config.Bind("Recovery", "AutomaticRecoveryEnabled", false, "Detecta e libera estados internos do Base Freedom comprovadamente inválidos (sessão órfã, owner destruído, reserva expirada). Nunca encerra quest, tutorial, ritual, level-up ou transição em andamento."),
+            config.Bind("Recovery", "RecoveryCheckIntervalSeconds", 1.0f, "Intervalo entre verificações de recuperação. Valores baixos aumentam o custo por segundo sem detectar nada mais cedo."),
+            config.Bind("Recovery", "RecoveryInvalidStateTimeoutSeconds", 3.0f, "Tempo que um estado precisa permanecer inválido antes de ser recuperado. Existe para não confundir animação longa ou interação lenta com travamento."),
+            config.Bind("Recovery", "EmergencyRecoveryHotkeyEnabled", false, "Habilita F10 como liberação manual de emergência do estado do Base Freedom. Não altera save, não cancela quests e não teleporta."),
+
+            config.Bind("Ownership Indicators", "Enabled", false, "Marca discretamente qual jogador controla cada interface cooperativa."),
+            config.Bind("Ownership Indicators", "ShowPlayerLabel", true, "Exibe o rótulo curto P1/P2 na interface pertencente a cada jogador."),
+            config.Bind("Ownership Indicators", "ShowOwnerOutline", true, "Aplica um contorno discreto na cor do jogador dono da interface."),
+
+            config.Bind("Independent Prompts", "Enabled", false, "Mantém um alvo e um prompt de interação por jogador, em vez de um prompt global que um jogador substitui do outro. EXPERIMENTAL."),
+
+            config.Bind("Coop Building", "Enabled", false, "Permite que os dois jogadores usem o modo de construção com cursores independentes. Custos, validações de posicionamento e save permanecem stock. EXPERIMENTAL."),
+            config.Bind("Coop Building", "UnifiedBuildEditMode", true, "Permite alternar entre catálogo e seleção de construções existentes sem sair e reentrar no modo."),
+
+            config.Bind("Independent Base Work", "Enabled", false, "Torna trabalhos rotineiros da base (colheita, limpeza, coleta, estações) locais ao jogador que os iniciou, com reserva por objeto. EXPERIMENTAL."),
+
+            config.Bind("Area Transitions", "EnhancedTransitionsEnabled", false, "Coordena transições de área entre os dois jogadores, garantindo que nenhum menu, cursor, prompt, ping ou reserva atravesse a cena."),
+            config.Bind("Area Transitions", "TransitionNotificationEnabled", true, "Registra de forma discreta qual jogador iniciou a transição."),
+            config.Bind("Area Transitions", "TransitionGraceSeconds", 0.0f, "Janela opcional antes da transição para que interfaces locais fechem. Zero mantém a transição imediata, que é o comportamento stock."),
+
+            config.Bind("Coop Ping", "Enabled", false, "Permite que cada jogador marque temporariamente uma posição, seguidor, construção ou recurso para o outro. EXPERIMENTAL."),
+            config.Bind("Coop Ping", "PingDurationSeconds", 5.0f, "Tempo que um ping permanece visível antes de desaparecer."),
+            config.Bind("Coop Ping", "PingCooldownSeconds", 1.0f, "Intervalo mínimo entre dois pings do mesmo jogador."),
+
+            config.Bind("Smart Camera", "EnhancedCameraEnabled", false, "Habilita os auxílios cooperativos de navegação sobre a câmera compartilhada. Não altera a matemática do zoom dinâmico."),
+            config.Bind("Smart Camera", "OffscreenIndicatorsEnabled", true, "Mostra uma seta na borda apontando para o jogador que saiu da área visível."),
+            config.Bind("Smart Camera", "SoftLeashEnabled", false, "Reduz gradualmente o afastamento extremo entre os jogadores. Nunca atua em cutscene, ritual, transição ou estado especial. EXPERIMENTAL."),
+            config.Bind("Smart Camera", "RecoveryTeleportEnabled", false, "Último recurso: reposiciona um jogador preso perto do outro após a distância permanecer inválida. Desligado por padrão. EXPERIMENTAL."),
+
             config.Bind("Base Camera", "Enabled", false, "Ativa o zoom dinâmico somente na base e com pelo menos dois jogadores ativos."),
             config.Bind("Base Camera", "MaximumDistance", 26.5f, "Teto absoluto do afastamento dinâmico. O valor original observado é 13."),
             config.Bind("Base Camera", "SeparationDeadZone", 6.0f, "Separação entre os jogadores que ainda preserva o enquadramento próximo original."),

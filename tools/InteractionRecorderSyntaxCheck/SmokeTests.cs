@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using COTLMP.BaseFreedom.Coop;
 using COTLMP.BaseFreedom.Followers;
 
 namespace COTLMP.BaseFreedom.SmokeTests;
@@ -27,6 +28,14 @@ internal static class Program
         CancelDebounceIsPerWheel();
         SnapshotExpiryUsesRetentionWindow();
         SelectableValidationRejectsNullBacking();
+
+        CoopSlotEnumCoversExactlyTwoPlayers();
+        ReservationRejectsUnknownOwnerAndTarget();
+        ReservationBlocksSameKindFromOtherOwner();
+        ReservationRefreshesForSameOwner();
+        ReservationExpiresOnLease();
+        ReservationReleasedForOwnerAndScene();
+        ReservationSurvivesDoubleRelease();
 
         if (_failures > 0)
         {
@@ -150,6 +159,156 @@ internal static class Program
         Assert(
             !NavigatorOwnershipCoordinator.IsSelectableUsable(new object()),
             "a selectable without a backing Selectable must be rejected");
+    }
+
+    // ---- Cooperative expansion -------------------------------------------------------------
+
+    // This project targets exactly two local players. The enum is the contract that keeps every
+    // feature from quietly growing a third slot.
+    private static void CoopSlotEnumCoversExactlyTwoPlayers()
+    {
+        Array values = Enum.GetValues(typeof(CoopPlayerSlot));
+        Assert(values.Length == 3, "CoopPlayerSlot must be exactly None, Player1, Player2");
+        Assert((int)CoopPlayerSlot.Player1 == 1, "Player1 must be slot 1");
+        Assert((int)CoopPlayerSlot.Player2 == 2, "Player2 must be slot 2");
+        Assert(CoopPlayerRegistry.DescribeSlot(CoopPlayerSlot.Player1) == "P1", "P1 label");
+        Assert(CoopPlayerRegistry.DescribeSlot(CoopPlayerSlot.Player2) == "P2", "P2 label");
+    }
+
+    private static CoopInteractionReservationService NewReservations()
+    {
+        return new CoopInteractionReservationService(new BepInEx.Logging.ManualLogSource());
+    }
+
+    // Fail-closed: an unknown owner, an unknown target or no action kind is never granted.
+    private static void ReservationRejectsUnknownOwnerAndTarget()
+    {
+        CoopInteractionReservationService reservations = NewReservations();
+        object target = new();
+        object owner = new();
+
+        Assert(
+            !reservations.TryAcquire(null, owner, CoopPlayerSlot.Player1, CoopReservationKind.Harvest),
+            "a null target must never be reserved");
+        Assert(
+            !reservations.TryAcquire(target, null, CoopPlayerSlot.Player1, CoopReservationKind.Harvest),
+            "a null owner must never hold a reservation");
+        Assert(
+            !reservations.TryAcquire(target, owner, CoopPlayerSlot.None, CoopReservationKind.Harvest),
+            "an unresolved slot must never hold a reservation");
+        Assert(
+            !reservations.TryAcquire(target, owner, CoopPlayerSlot.Player1, CoopReservationKind.None),
+            "a reservation with no action kind must be rejected");
+    }
+
+    // The core rule: the same object cannot be consumed by both players for the same action.
+    private static void ReservationBlocksSameKindFromOtherOwner()
+    {
+        CoopInteractionReservationService reservations = NewReservations();
+        object target = new();
+        object player1 = new();
+        object player2 = new();
+
+        Assert(
+            reservations.TryAcquire(target, player1, CoopPlayerSlot.Player1, CoopReservationKind.Harvest),
+            "the first owner must acquire a free target");
+        Assert(
+            !reservations.TryAcquire(target, player2, CoopPlayerSlot.Player2, CoopReservationKind.Harvest),
+            "the second owner must not acquire the same target for the same action");
+        Assert(
+            reservations.IsReservedByOther(target, CoopPlayerSlot.Player2, CoopReservationKind.Harvest),
+            "the second owner must see the target as held by the other player");
+        Assert(
+            !reservations.IsReservedByOther(target, CoopPlayerSlot.Player1, CoopReservationKind.Harvest),
+            "the holder must not see its own reservation as held by someone else");
+    }
+
+    // Re-acquiring is a lease refresh, not a failure; a held action that keeps running must not
+    // lose its reservation just because it asked again.
+    private static void ReservationRefreshesForSameOwner()
+    {
+        CoopInteractionReservationService reservations = NewReservations();
+        object target = new();
+        object owner = new();
+
+        Assert(
+            reservations.TryAcquire(target, owner, CoopPlayerSlot.Player1, CoopReservationKind.MoveBuilding),
+            "initial acquire");
+        Assert(
+            reservations.TryAcquire(target, owner, CoopPlayerSlot.Player1, CoopReservationKind.MoveBuilding),
+            "the same owner and kind must refresh rather than fail");
+        Assert(
+            reservations.Refresh(target, CoopPlayerSlot.Player1, CoopReservationKind.MoveBuilding),
+            "explicit refresh must succeed for the holder");
+        Assert(
+            !reservations.Refresh(target, CoopPlayerSlot.Player2, CoopReservationKind.MoveBuilding),
+            "refresh must fail for a non-holder");
+    }
+
+    // A dropped release must not lock an object forever.
+    private static void ReservationExpiresOnLease()
+    {
+        CoopInteractionReservationService reservations = NewReservations();
+        object target = new();
+        object owner = new();
+
+        UnityEngine.Time.unscaledTime = 100.0f;
+        Assert(
+            reservations.TryAcquire(
+                target, owner, CoopPlayerSlot.Player1, CoopReservationKind.Container, leaseSeconds: 2.0f),
+            "acquire with a short lease");
+
+        UnityEngine.Time.unscaledTime = 103.0f;
+        Assert(
+            !reservations.IsReservedByOther(target, CoopPlayerSlot.Player2, CoopReservationKind.Container),
+            "an expired lease must stop blocking the other player");
+        Assert(
+            reservations.TryAcquire(target, owner, CoopPlayerSlot.Player2, CoopReservationKind.Container),
+            "the other player must be able to acquire after expiry");
+
+        UnityEngine.Time.unscaledTime = 0.0f;
+    }
+
+    private static void ReservationReleasedForOwnerAndScene()
+    {
+        CoopInteractionReservationService reservations = NewReservations();
+        object first = new();
+        object second = new();
+        object owner = new();
+
+        reservations.TryAcquire(first, owner, CoopPlayerSlot.Player1, CoopReservationKind.Harvest);
+        reservations.TryAcquire(second, owner, CoopPlayerSlot.Player2, CoopReservationKind.Harvest);
+        Assert(reservations.ActiveCount == 2, "two independent targets must both be reservable");
+
+        Assert(
+            reservations.ReleaseAllForOwner(CoopPlayerSlot.Player1, "test") == 1,
+            "releasing one owner must not release the other's reservation");
+        Assert(reservations.ActiveCount == 1, "one reservation must remain");
+
+        // A generation change is what a scene transition looks like to the service.
+        FollowerSceneGeneration.Advance();
+        Assert(
+            reservations.ReleaseAllForScene("test") == 1,
+            "a scene change must drop reservations from the previous generation");
+        Assert(reservations.ActiveCount == 0, "nothing may survive the scene change");
+    }
+
+    // Release runs from postfixes and finalizers, so it must tolerate being called twice.
+    private static void ReservationSurvivesDoubleRelease()
+    {
+        CoopInteractionReservationService reservations = NewReservations();
+        object target = new();
+        object owner = new();
+
+        reservations.TryAcquire(target, owner, CoopPlayerSlot.Player1, CoopReservationKind.Station);
+
+        Assert(
+            reservations.Release(target, CoopPlayerSlot.Player1, CoopReservationKind.Station),
+            "first release must succeed");
+        Assert(
+            !reservations.Release(target, CoopPlayerSlot.Player1, CoopReservationKind.Station),
+            "second release must be inert rather than throwing");
+        Assert(reservations.ActiveCount == 0, "no reservation may remain");
     }
 
     private static void Assert(bool condition, string description)

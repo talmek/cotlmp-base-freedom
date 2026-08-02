@@ -146,6 +146,14 @@ namespace UnityEngine
         {
             return 0;
         }
+
+        public static void Destroy(Object target)
+        {
+        }
+
+        public static void DontDestroyOnLoad(Object target)
+        {
+        }
     }
 
     public class Component : Object
@@ -180,13 +188,34 @@ namespace UnityEngine
 
     public class GameObject : Object
     {
+        public GameObject()
+        {
+        }
+
+        public GameObject(string objectName)
+        {
+            name = objectName;
+        }
+
         public SceneManagement.Scene scene { get; set; }
         public bool activeInHierarchy { get; set; }
+        public bool activeSelf { get; set; }
         public Transform transform { get; } = new();
 
         public static GameObject? Find(string name)
         {
             return null;
+        }
+
+        public void SetActive(bool value)
+        {
+            activeSelf = value;
+        }
+
+        public T AddComponent<T>()
+            where T : Component, new()
+        {
+            return new T();
         }
 
         public T[] GetComponents<T>()
@@ -227,6 +256,11 @@ namespace UnityEngine
     public class Camera : Component
     {
         public static Camera? main { get; set; }
+
+        public Vector3 WorldToViewportPoint(Vector3 position)
+        {
+            return position;
+        }
 
         public Vector3 WorldToScreenPoint(Vector3 position)
         {
@@ -274,6 +308,11 @@ namespace UnityEngine
         public static Object? Load(string path)
         {
             return null;
+        }
+
+        public static Object[] FindObjectsOfTypeAll(Type type)
+        {
+            return Array.Empty<Object>();
         }
 
         public static T[] FindObjectsOfTypeAll<T>()
@@ -350,6 +389,22 @@ namespace UnityEngine
         public float x;
         public float y;
         public float z;
+    }
+
+    public struct Color
+    {
+        public Color(float r, float g, float b, float a)
+        {
+            this.r = r;
+            this.g = g;
+            this.b = b;
+            this.a = a;
+        }
+
+        public float r;
+        public float g;
+        public float b;
+        public float a;
     }
 
     public struct Quaternion

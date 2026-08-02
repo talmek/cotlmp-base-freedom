@@ -2,6 +2,7 @@ using System;
 using BepInEx;
 using BepInEx.Logging;
 using COTLMP.BaseFreedom.Camera;
+using COTLMP.BaseFreedom.Coop;
 using COTLMP.BaseFreedom.Diagnostics;
 using COTLMP.BaseFreedom.Followers;
 using COTLMP.BaseFreedom.Planting;
@@ -14,7 +15,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "com.kauay.cotlmp.basefreedom";
     public const string PluginName = "COTLMP Base Freedom";
-    public const string PluginVersion = "0.14.0";
+    public const string PluginVersion = "0.15.0";
 
     internal static ManualLogSource Log { get; private set; } = null!;
     internal static PluginConfig Settings { get; private set; } = null!;
@@ -35,6 +36,7 @@ public sealed class Plugin : BaseUnityPlugin
     private FollowerWheelCloseLayoutRetentionController? _followerWheelCloseLayoutRetentionController;
     private FollowerSceneTransitionController? _followerSceneTransitionController;
     private BaseCameraZoomController? _baseCameraZoomController;
+    private BaseFreedomRuntimeContext? _coopContext;
 
     private void Awake()
     {
@@ -93,6 +95,13 @@ public sealed class Plugin : BaseUnityPlugin
             _followerSceneTransitionController.Start();
         }
 
+        // Cooperative expansion. Every module is off by default and each one disables only itself
+        // when its game contract is missing.
+        _coopContext = new BaseFreedomRuntimeContext(_harmony, Log, Settings);
+        _coopContext.Bind();
+        RegisterCoopFeatures(_coopContext);
+        _coopContext.LogStartupSummary();
+
         if (Settings.DiagnosticsEnabled.Value)
         {
             _runtimeDiagnostics = new RuntimeDiagnostics(Log, Settings);
@@ -110,11 +119,23 @@ public sealed class Plugin : BaseUnityPlugin
         Log.LogInfo($"{PluginName} carregado com sucesso.");
     }
 
+    /// <summary>
+    /// Registration order for the cooperative expansion. Kept explicit and in one place so the
+    /// dependency direction stays reviewable: recovery observes the others, so it goes last.
+    /// </summary>
+    private static void RegisterCoopFeatures(BaseFreedomRuntimeContext context)
+    {
+        context.Register(new CoopPingFeature(context));
+        context.Register(new SmartCameraAssistFeature(context));
+        context.Register(new BaseFreedomRecoveryController(context));
+    }
+
     private void Update()
     {
         // First in the frame: a transition detected here must invalidate sessions before any other
         // controller reads them.
         _followerSceneTransitionController?.Tick();
+        _coopContext?.Tick();
         _runtimeDiagnostics?.Tick();
         _interactionRecorder?.Tick();
         _independentPlantingController?.Tick();
@@ -137,6 +158,8 @@ public sealed class Plugin : BaseUnityPlugin
     {
         try
         {
+            _coopContext?.Dispose();
+            _coopContext = null;
             _baseCameraZoomController?.Dispose();
             _baseCameraZoomController = null;
             _followerSceneTransitionController?.Dispose();
