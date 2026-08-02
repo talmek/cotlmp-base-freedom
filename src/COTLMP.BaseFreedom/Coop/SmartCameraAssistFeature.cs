@@ -144,6 +144,13 @@ internal sealed class SmartCameraAssistFeature : ICoopFeature
             return;
         }
 
+        if (CoopPlayerContracts.PendingMaskNotice != null)
+        {
+            _context.Log.LogInfo(
+                "[BF-CAMERA] TELEPORT_LAYERS " + CoopPlayerContracts.DrainMaskNotice() +
+                " behavior=refuse-teleport-when-unresolved");
+        }
+
         float now = Time.unscaledTime;
         if (now < _nextEvaluationAt)
         {

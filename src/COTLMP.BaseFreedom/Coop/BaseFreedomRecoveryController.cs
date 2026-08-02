@@ -328,12 +328,14 @@ internal sealed class BaseFreedomRecoveryController : ICoopFeature
         string sessionDetail = string.Empty;
         int sessions = IndependentFollowerInteractionController.Active
             ?.ReleaseInvalidSessions("manual-recovery", out sessionDetail) ?? 0;
-        // Every module releases its own invalid state; this controller only coordinates.
+        // Every module releases its own state; this controller only coordinates. Modules run first
+        // so that the blanket surface and reservation release below has nothing left to strip out
+        // from under a record that still believes it is running.
         int builderSessions = _context.TryGetFeature(out CoopBuildingFeature? building)
-            ? building!.ReleaseInvalidState()
+            ? building!.ForceReleaseForManualRecovery()
             : 0;
         int executions = _context.TryGetFeature(out CoopBaseWorkFeature? work)
-            ? work!.ReleaseInvalidState()
+            ? work!.ForceReleaseForManualRecovery()
             : 0;
         int badges = _context.TryGetFeature(out CoopOwnershipIndicatorFeature? indicators)
             ? indicators!.ReleaseInvalidState()

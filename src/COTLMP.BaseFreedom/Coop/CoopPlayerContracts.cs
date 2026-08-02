@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Reflection;
 using COTLMP.BaseFreedom.Followers;
 using HarmonyLib;
@@ -335,9 +336,9 @@ internal static class CoopPlayerContracts
         }
 
         int ground = 0;
-        foreach (string name in new[] { "Ground", "Floor", "Terrain", "Walkable" })
+        for (int index = 0; index < GroundLayerNames.Length; index++)
         {
-            int layer = LayerMask.NameToLayer(name);
+            int layer = LayerMask.NameToLayer(GroundLayerNames[index]);
             if (layer >= 0)
             {
                 ground |= 1 << layer;
@@ -345,9 +346,9 @@ internal static class CoopPlayerContracts
         }
 
         int blocking = 0;
-        foreach (string name in new[] { "Obstacle", "Wall", "Structure", "Water", "Blocking" })
+        for (int index = 0; index < BlockingLayerNames.Length; index++)
         {
-            int layer = LayerMask.NameToLayer(name);
+            int layer = LayerMask.NameToLayer(BlockingLayerNames[index]);
             if (layer >= 0)
             {
                 blocking |= 1 << layer;
@@ -356,6 +357,42 @@ internal static class CoopPlayerContracts
 
         _groundMask = ground;
         _blockingMask = blocking;
+
+        // One line per resolution, and a resolution only happens on startup or after a transition.
+        PendingMaskNotice =
+            "ground=0x" + ground.ToString("X", CultureInfo.InvariantCulture) +
+            " blocking=0x" + blocking.ToString("X", CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>Layer names probed for a teleport destination. Static, so no array is built per call.</summary>
+    private static readonly string[] GroundLayerNames =
+    {
+        "Ground",
+        "Floor",
+        "Terrain",
+        "Walkable"
+    };
+
+    private static readonly string[] BlockingLayerNames =
+    {
+        "Obstacle",
+        "Wall",
+        "Structure",
+        "Water",
+        "Blocking"
+    };
+
+    /// <summary>
+    /// Set once each time the masks are resolved, drained by the camera feature so the resolved
+    /// layers are logged exactly once per scene rather than never or every frame.
+    /// </summary>
+    internal static string? PendingMaskNotice { get; private set; }
+
+    internal static string? DrainMaskNotice()
+    {
+        string? notice = PendingMaskNotice;
+        PendingMaskNotice = null;
+        return notice;
     }
 
     /// <summary>True when the layer contracts needed to validate a destination were resolved.</summary>
@@ -427,10 +464,17 @@ internal static class CoopPlayerContracts
         {
             EnsureMasks();
 
+            if (_blockingMask == 0)
+            {
+                // No blocking layer resolved. An unmasked query would treat every collider in the
+                // scene as a wall and every trigger as clearance, so the answer would be noise.
+                // Refusing here is what makes the caller decline to teleport at all.
+                return false;
+            }
+
             // Masked: only genuine blockers count, not every collider in the scene.
-            Collider2D blocking = _blockingMask != 0
-                ? Physics2D.OverlapCircle(new Vector2(candidate.x, candidate.y), 0.45f, _blockingMask)
-                : Physics2D.OverlapCircle(new Vector2(candidate.x, candidate.y), 0.45f);
+            Collider2D blocking =
+                Physics2D.OverlapCircle(new Vector2(candidate.x, candidate.y), 0.45f, _blockingMask);
 
             if (blocking == null)
             {

@@ -1006,6 +1006,36 @@ internal sealed class CoopBaseWorkFeature : ICoopFeature
         return removed;
     }
 
+    /// <summary>
+    /// Manual emergency release: closes every execution through the normal exit path, so no object
+    /// stays reserved and no surface stays held. Nothing here cancels a stock action — an execution
+    /// is only Base Freedom's record of one — so a menu the player is legitimately using stays open
+    /// and simply stops being serialized against the other player.
+    /// </summary>
+    internal int ForceReleaseForManualRecovery()
+    {
+        if (_executions.Count == 0)
+        {
+            return PruneOrphanMenuOwners();
+        }
+
+        _finishedBuffer.Clear();
+        foreach (KeyValuePair<CoopExecutionKey, CoopRoutineExecution> pair in _executions)
+        {
+            pair.Value.EndReason = CoopRoutineEndReason.Recovery;
+            _finishedBuffer.Add(pair.Key);
+        }
+
+        int released = _finishedBuffer.Count;
+        for (int index = 0; index < _finishedBuffer.Count; index++)
+        {
+            CloseExecution(_finishedBuffer[index]);
+        }
+
+        _finishedBuffer.Clear();
+        return released + PruneOrphanMenuOwners();
+    }
+
     internal int MenuOwnerCount => _menuOwners.Count;
 
     internal bool CallbackPublisherBound => _callbackPublisherBound;

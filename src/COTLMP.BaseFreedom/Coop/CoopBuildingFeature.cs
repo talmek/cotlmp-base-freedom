@@ -327,6 +327,62 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         {
             Patch(clearPrefabs, null, nameof(CursorClearedFinalizer));
         }
+
+        // Read side of the singleton, used by recovery to tell an idle cursor from one that is
+        // still positioning something with no cooperative operation behind it.
+        _regionInstanceField = regionType.GetField("Instance", StaticFlags);
+        _regionCurrentModeField = regionType.GetField("CurrentMode", InstanceFlags);
+        _regionStructureToMoveField = regionType.GetField("CurrentStructureToMove", InstanceFlags);
+    }
+
+    /// <summary>
+    /// True when <c>PlacementRegion.Instance.CurrentMode</c> is anything other than <c>None</c>,
+    /// i.e. the singleton cursor is busy. Returns false when the contract is unavailable, so a
+    /// missing field can never make recovery invent work.
+    /// </summary>
+    private bool IsStockCursorBusy()
+    {
+        if (_regionInstanceField == null || _regionCurrentModeField == null)
+        {
+            return false;
+        }
+
+        try
+        {
+            object? instance = _regionInstanceField.GetValue(null);
+            if (!UnityLiveness.IsAlive(instance))
+            {
+                return false;
+            }
+
+            object? mode = _regionCurrentModeField.GetValue(instance);
+            return mode != null && Convert.ToInt32(mode, CultureInfo.InvariantCulture) != 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Structure the singleton cursor currently holds, or null.</summary>
+    private object? ReadStockStructureToMove()
+    {
+        if (_regionInstanceField == null || _regionStructureToMoveField == null)
+        {
+            return null;
+        }
+
+        try
+        {
+            object? instance = _regionInstanceField.GetValue(null);
+            return !UnityLiveness.IsAlive(instance)
+                ? null
+                : _regionStructureToMoveField.GetValue(instance);
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     /// <summary>
@@ -964,6 +1020,9 @@ internal sealed class CoopBuildingFeature : ICoopFeature
     }
 
     private MethodInfo? _openBuildMenuMethod;
+    private FieldInfo? _regionInstanceField;
+    private FieldInfo? _regionCurrentModeField;
+    private FieldInfo? _regionStructureToMoveField;
 
     private void EndSession(int regionId, string reason)
     {
@@ -1046,15 +1105,17 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         RestoreTimeScale(token.CapturedScale, reason, "EXIT");
     }
 
-    private void ReleaseAllTimeScaleTokens(string reason)
+    private int ReleaseAllTimeScaleTokens(string reason)
     {
         if (_timeScaleTokens.Count == 0)
         {
-            return;
+            return 0;
         }
 
+        int released = _timeScaleTokens.Count;
         _timeScaleTokens.Clear();
         RestoreTimeScale(_capturedTimeScale, reason, "RECOVERED");
+        return released;
     }
 
     private void RestoreTimeScale(float value, string reason, string marker)
@@ -1181,6 +1242,19 @@ internal sealed class CoopBuildingFeature : ICoopFeature
             invalid++;
         }
 
+        // The stock singleton is positioning something and no cooperative operation claims it. That
+        // is exactly the state that used to let the other player start a second placement.
+        if (_operation == null && IsStockCursorBusy())
+        {
+            invalid++;
+        }
+
+        // A structure the cursor deactivated while no move is running: it would stay invisible.
+        if (_operation is not { IsMove: true } && ReadStockStructureToMove() != null)
+        {
+            invalid++;
+        }
+
         return invalid;
     }
 
@@ -1242,7 +1316,61 @@ internal sealed class CoopBuildingFeature : ICoopFeature
                 _context.GlobalSurfaces.Release(CoopGlobalSurface.BuildCatalog, holder, "recovery-orphan");
                 released++;
             }
+
+            // A busy stock cursor that no cooperative operation claims is reported, not cleared:
+            // clearing it would cancel a placement the player is in the middle of, and recovery
+            // must never undo work that may already be committed. Releasing the surface above is
+            // what unblocks the other player.
+            if (IsStockCursorBusy())
+            {
+                _context.Log.LogWarning(
+                    "[BF-BUILD] CURSOR_UNTRACKED reason=stock-cursor-busy-without-operation " +
+                    "behavior=surface-released-cursor-left-alone");
+            }
         }
+
+        return released;
+    }
+
+    /// <summary>
+    /// Manual emergency release. Unlike <see cref="ReleaseInvalidState"/> this also ends state that
+    /// still looks healthy, because the player pressed the key precisely when something is stuck in
+    /// a way the invariants cannot see.
+    ///
+    /// A placement or move that the stock path already confirmed keeps its new position — the
+    /// confirmation flag is what decides that, so recovery never undoes committed work. Anything
+    /// unconfirmed is restored to the pose captured before the cursor took it.
+    /// </summary>
+    internal int ForceReleaseForManualRecovery()
+    {
+        int released = 0;
+
+        if (_operation != null)
+        {
+            EndOperation(
+                "manual-recovery",
+                _operation.Confirmed
+                    ? CoopPlacementOperationState.Completed
+                    : CoopPlacementOperationState.Cancelled);
+            released++;
+        }
+
+        _staleBuffer.Clear();
+        foreach (int regionId in _sessions.Keys)
+        {
+            _staleBuffer.Add(regionId);
+        }
+
+        for (int index = 0; index < _staleBuffer.Count; index++)
+        {
+            EndSession(_staleBuffer[index], "manual-recovery");
+            released++;
+        }
+
+        _staleBuffer.Clear();
+
+        // Any token still open belongs to a menu this release just closed.
+        released += ReleaseAllTimeScaleTokens("manual-recovery");
 
         return released;
     }
