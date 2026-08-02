@@ -131,6 +131,7 @@ public sealed class Plugin : BaseUnityPlugin
     private static void RegisterCoopFeatures(BaseFreedomRuntimeContext context)
     {
         context.Register(new CoopPromptFeature(context));
+        context.Register(new CoopOwnershipIndicatorFeature(context));
         context.Register(new CoopPingFeature(context));
         context.Register(new SmartCameraAssistFeature(context));
         context.Register(new BaseFreedomRecoveryController(context));

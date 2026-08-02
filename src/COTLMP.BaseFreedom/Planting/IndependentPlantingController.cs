@@ -104,6 +104,65 @@ internal sealed class IndependentPlantingController : IDisposable
             "scope=plant-and-fertiliser-selector-lifecycle");
     }
 
+    /// <summary>
+    /// Read-only view of one registered selector, published for the ownership indicator feature so
+    /// it does not have to reflect over this controller's private registry.
+    /// </summary>
+    internal readonly struct SelectorView
+    {
+        internal SelectorView(object selector, object owner, string context, int selectorId)
+        {
+            Selector = selector;
+            Owner = owner;
+            Context = context;
+            SelectorId = selectorId;
+        }
+
+        internal object Selector { get; }
+        internal object Owner { get; }
+        internal string Context { get; }
+        internal int SelectorId { get; }
+    }
+
+    /// <summary>Typed access for sibling features; replaces private-field reflection.</summary>
+    internal static IndependentPlantingController? Active => _active;
+
+    /// <summary>
+    /// Fills <paramref name="buffer"/> with the selectors that are currently alive and active.
+    /// The caller owns the buffer, so nothing is allocated per call.
+    /// </summary>
+    internal void EnumerateActiveSelectors(List<SelectorView> buffer)
+    {
+        buffer.Clear();
+
+        foreach (SelectorRegistration registration in _registrations.Values)
+        {
+            if (!IsSelectorActive(registration.Selector) ||
+                !IsUnityObjectAlive(registration.Owner))
+            {
+                continue;
+            }
+
+            buffer.Add(new SelectorView(
+                registration.Selector,
+                registration.Owner,
+                registration.Context,
+                registration.SelectorId));
+        }
+    }
+
+    /// <summary>Owning player of a selector, or null when it is not one of ours.</summary>
+    internal object? TryGetSelectorOwner(object? selector)
+    {
+        int selectorId = GetObjectId(selector!);
+        if (selectorId == 0 || !_registrations.TryGetValue(selectorId, out SelectorRegistration? registration))
+        {
+            return null;
+        }
+
+        return IsUnityObjectAlive(registration.Owner) ? registration.Owner : null;
+    }
+
     internal void Tick()
     {
         if (!_started || _registrations.Count == 0)
