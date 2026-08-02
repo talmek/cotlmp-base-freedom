@@ -50,6 +50,8 @@ internal static class CoopPlayerContracts
     };
 
     private static bool _resolved;
+    private static int _cachedBodyOwnerId;
+    private static Rigidbody2D? _cachedBody;
     private static FieldInfo? _stateField;
     private static FieldInfo? _currentStateField;
     private static MethodInfo? _getComponentMethod;
@@ -159,29 +161,23 @@ internal static class CoopPlayerContracts
     {
         EnsureResolved();
 
-        if (player is not Component component || _rigidbody2DType == null || _getComponentMethod == null)
+        if (player is not Component component)
         {
             return false;
         }
 
         try
         {
-            object? body = _getComponentMethod.Invoke(component, new object[] { _rigidbody2DType });
-            if (!UnityLiveness.IsAlive(body))
+            // The body and the velocity accessor are cached per player object and only re-resolved
+            // when the player is replaced, which happens on a scene change. Nothing here reflects
+            // per evaluation.
+            Rigidbody2D? body = ResolveBody(component);
+            if (body == null)
             {
                 return false;
             }
 
-            PropertyInfo? velocityProperty = _rigidbody2DType.GetProperty("velocity", InstanceFlags);
-            if (velocityProperty?.CanRead != true || !velocityProperty.CanWrite)
-            {
-                return false;
-            }
-
-            if (velocityProperty.GetValue(body) is not Vector2 velocity)
-            {
-                return false;
-            }
+            Vector2 velocity = body.velocity;
 
             Vector2 outward = new(outwardDirection.x, outwardDirection.y);
             float outwardSpeed = Vector2.Dot(velocity, outward);
@@ -191,14 +187,31 @@ internal static class CoopPlayerContracts
                 return false;
             }
 
-            Vector2 damped = velocity - (outward * (outwardSpeed * (1.0f - damping)));
-            velocityProperty.SetValue(body, damped);
+            body.velocity = velocity - (outward * (outwardSpeed * (1.0f - damping)));
             return true;
         }
         catch
         {
             return false;
         }
+    }
+
+    /// <summary>
+    /// Cached Rigidbody2D lookup. Re-resolved only when the player object changes, which is what
+    /// happens on a scene transition; the steady state is a single integer comparison.
+    /// </summary>
+    private static Rigidbody2D? ResolveBody(Component player)
+    {
+        int ownerId = player.GetInstanceID();
+        if (_cachedBody != null && _cachedBodyOwnerId == ownerId)
+        {
+            return _cachedBody;
+        }
+
+        Rigidbody2D? body = player.GetComponent<Rigidbody2D>();
+        _cachedBody = body;
+        _cachedBodyOwnerId = body != null ? ownerId : 0;
+        return body;
     }
 
     /// <summary>
@@ -226,9 +239,11 @@ internal static class CoopPlayerContracts
                     Vector3 candidate = anchor + new Vector3(
                         Mathf.Cos(angle) * radius,
                         Mathf.Sin(angle) * radius,
-                        0.0f);
+                        anchor.z - anchor.z);
 
-                    if (IsSpotClear(candidate))
+                    candidate.z = anchor.z;
+
+                    if (IsStandableSpot(candidate, anchor))
                     {
                         destination = candidate;
                         return true;
@@ -236,9 +251,10 @@ internal static class CoopPlayerContracts
                 }
             }
 
-            // The partner is standing at the anchor, so it is by definition a valid spot.
-            destination = anchor;
-            return true;
+            // No candidate proved to have ground and clearance. The partner's exact position is
+            // deliberately NOT accepted as a fallback: arriving inside them is a bug, and an
+            // unvalidated spot risks a wall, water or the void. No teleport happens.
+            return false;
         }
         catch
         {
@@ -251,7 +267,7 @@ internal static class CoopPlayerContracts
     /// <c>Physics2D.OverlapCircle</c> against the default collision matrix, which is what the game's
     /// own movement collides with.
     /// </summary>
-    private static bool IsSpotClear(Vector3 candidate)
+    internal static bool IsSpotClear(Vector3 candidate)
     {
         try
         {
@@ -270,6 +286,76 @@ internal static class CoopPlayerContracts
         catch
         {
             // Without physics we cannot validate, so refuse rather than risk a wall or water.
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Facing direction of a player, taken from the sprite flip the game already maintains on the
+    /// renderer. Falls back to the transform's right vector when the flip cannot be read.
+    /// </summary>
+    internal static Vector3 GetFacingDirection(object? player, Transform transform)
+    {
+        try
+        {
+            if (player is Component component)
+            {
+                Transform visual = component.transform;
+                if (visual != null)
+                {
+                    // A negative x scale is the game's own "facing left" convention.
+                    float sign = visual.localScale.x < 0.0f ? -1.0f : 1.0f;
+                    return new Vector3(sign, 0.0f, 0.0f);
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        return transform != null ? transform.right : new Vector3(1.0f, 0.0f, 0.0f);
+    }
+
+    /// <summary>
+    /// A destination is only valid when there is ground under it and nothing blocking the body.
+    ///
+    /// "No collider" is explicitly not treated as ground: an empty overlap in this game means open
+    /// space or water just as often as it means walkable floor. A candidate must positively hit a
+    /// non-trigger collider on the ground probe below the feet.
+    /// </summary>
+    internal static bool IsStandableSpot(Vector3 candidate, Vector3 anchor)
+    {
+        // Must not overlap the partner: arriving inside them reads as a bug.
+        if ((candidate - anchor).sqrMagnitude < 0.6f * 0.6f)
+        {
+            return false;
+        }
+
+        if (!IsSpotClear(candidate))
+        {
+            return false;
+        }
+
+        return HasGroundBeneath(candidate);
+    }
+
+    /// <summary>
+    /// Positive ground test: casts a short ray downward and requires a solid, non-trigger hit.
+    /// Returns false when physics is unavailable, so an unvalidatable spot is never accepted.
+    /// </summary>
+    private static bool HasGroundBeneath(Vector3 candidate)
+    {
+        try
+        {
+            RaycastHit2D hit = Physics2D.Raycast(
+                new Vector2(candidate.x, candidate.y + 0.5f),
+                Vector2.down,
+                2.0f);
+
+            return hit.collider != null && !hit.collider.isTrigger;
+        }
+        catch
+        {
             return false;
         }
     }

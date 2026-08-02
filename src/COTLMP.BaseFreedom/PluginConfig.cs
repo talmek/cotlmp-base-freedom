@@ -40,6 +40,7 @@ internal sealed class PluginConfig
         ConfigEntry<float> pingCooldownSeconds,
         ConfigEntry<int> pingKeyPlayer1,
         ConfigEntry<int> pingKeyPlayer2,
+        ConfigEntry<float> pingForwardDistance,
         ConfigEntry<bool> enhancedCameraEnabled,
         ConfigEntry<bool> offscreenIndicatorsEnabled,
         ConfigEntry<bool> softLeashEnabled,
@@ -87,6 +88,7 @@ internal sealed class PluginConfig
         PingCooldownSeconds = pingCooldownSeconds;
         PingKeyPlayer1 = pingKeyPlayer1;
         PingKeyPlayer2 = pingKeyPlayer2;
+        PingForwardDistance = pingForwardDistance;
         EnhancedCameraEnabled = enhancedCameraEnabled;
         OffscreenIndicatorsEnabled = offscreenIndicatorsEnabled;
         SoftLeashEnabled = softLeashEnabled;
@@ -135,6 +137,7 @@ internal sealed class PluginConfig
     internal ConfigEntry<float> PingCooldownSeconds { get; }
     internal ConfigEntry<int> PingKeyPlayer1 { get; }
     internal ConfigEntry<int> PingKeyPlayer2 { get; }
+    internal ConfigEntry<float> PingForwardDistance { get; }
     internal ConfigEntry<bool> EnhancedCameraEnabled { get; }
     internal ConfigEntry<bool> OffscreenIndicatorsEnabled { get; }
     internal ConfigEntry<bool> SoftLeashEnabled { get; }
@@ -194,6 +197,7 @@ internal sealed class PluginConfig
             config.Bind("Coop Ping", "PingCooldownSeconds", 1.0f, "Intervalo mínimo entre dois pings do mesmo jogador."),
             config.Bind("Coop Ping", "PingKeyPlayer1", 289, "Tecla do Player 1 (código UnityEngine.KeyCode; 289 = F6)."),
             config.Bind("Coop Ping", "PingKeyPlayer2", 290, "Tecla do Player 2 (código UnityEngine.KeyCode; 290 = F7)."),
+            config.Bind("Coop Ping", "PingForwardDistance", 3.0f, "Distância à frente do jogador usada quando nenhum alvo está sob o cursor de interação."),
 
             config.Bind("Smart Camera", "EnhancedCameraEnabled", false, "Habilita os auxílios cooperativos de navegação sobre a câmera compartilhada. Não altera a matemática do zoom dinâmico."),
             config.Bind("Smart Camera", "OffscreenIndicatorsEnabled", true, "Mostra uma seta na borda apontando para o jogador que saiu da área visível."),

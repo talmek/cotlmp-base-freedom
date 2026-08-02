@@ -409,6 +409,7 @@ namespace UnityEngine
         public float y;
 
         public static Vector2 zero => default;
+        public static Vector2 down => new(0.0f, -1.0f);
 
         public static float Dot(Vector2 a, Vector2 b) => (a.x * b.x) + (a.y * b.y);
 
@@ -503,11 +504,26 @@ namespace UnityEngine
         public bool isTrigger { get; set; }
     }
 
+    public class Rigidbody2D : Component
+    {
+        public Vector2 velocity { get; set; }
+    }
+
+    public struct RaycastHit2D
+    {
+        public Collider2D? collider;
+    }
+
     public static class Physics2D
     {
         public static Collider2D? OverlapCircle(Vector2 point, float radius)
         {
             return null;
+        }
+
+        public static RaycastHit2D Raycast(Vector2 origin, Vector2 direction, float distance)
+        {
+            return default;
         }
     }
 

@@ -94,16 +94,41 @@ internal sealed class BaseFreedomRuntimeContext
                 "[" + feature.FeatureId + "] START_FAILED reason=exception error=" +
                 Text.Sanitize(Text.Unwrap(exception).Message) +
                 " behavior=stock");
+            DisposeFailedFeature(feature, "start-threw");
             return;
         }
 
         if (!feature.IsStarted)
         {
-            // The feature already logged why; nothing more to add here.
+            // The feature already logged why. It may still have created a canvas, a texture, a
+            // Harmony patch or a static _active before giving up, so it is disposed rather than
+            // simply dropped.
+            DisposeFailedFeature(feature, "start-incomplete");
             return;
         }
 
         _features.Add(feature);
+    }
+
+    /// <summary>
+    /// Best-effort teardown of a feature that never reached a started state. Its own Dispose is the
+    /// only thing that knows what it managed to create.
+    /// </summary>
+    private void DisposeFailedFeature(ICoopFeature feature, string reason)
+    {
+        try
+        {
+            feature.Dispose();
+            OperationalLog.Detail(
+                Log,
+                "[" + feature.FeatureId + "] PARTIAL_STATE_RELEASED reason=" + reason);
+        }
+        catch (Exception exception)
+        {
+            Log.LogWarning(
+                "[" + feature.FeatureId + "] PARTIAL_STATE_RELEASE_FAILED error=" +
+                Text.Sanitize(Text.Unwrap(exception).Message));
+        }
     }
 
     internal void Tick()
@@ -133,7 +158,11 @@ internal sealed class BaseFreedomRuntimeContext
 
     internal void ReleaseForSceneTransition(string reason)
     {
-        Reservations.ReleaseAllForScene(reason);
+        // Runs before FollowerSceneGeneration.Advance, so the outgoing reservations still carry the
+        // current generation. ReleaseAllForScene compares against the current generation and would
+        // therefore match nothing here, leaving them alive until the one-second sweep. No
+        // reservation may cross a scene, so the boundary clears all of them outright.
+        Reservations.ReleaseAllForTransition(reason);
         Players.Reset(reason);
 
         for (int index = 0; index < _features.Count; index++)
@@ -168,6 +197,10 @@ internal sealed class BaseFreedomRuntimeContext
         _features.Clear();
         Reservations.ReleaseAll("plugin-dispose");
         Players.Reset("plugin-dispose");
+
+        // Frees the runtime-generated sprites and textures shared by every overlay. Stock assets
+        // are never touched.
+        CoopMarkerVisual.Dispose();
     }
 
     /// <summary>Single line naming every feature that actually started. Emitted once at startup.</summary>

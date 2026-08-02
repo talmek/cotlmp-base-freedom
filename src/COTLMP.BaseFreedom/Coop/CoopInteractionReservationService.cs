@@ -8,40 +8,26 @@ using UnityEngine;
 namespace COTLMP.BaseFreedom.Coop;
 
 /// <summary>
-/// What a reservation is for. Two reservations of different kinds on the same object do not
-/// conflict, which is what lets one player read an object while the other prepares a move.
-/// </summary>
-internal enum CoopReservationKind
-{
-    None = 0,
-    Interact = 1,
-    Harvest = 2,
-    MoveBuilding = 3,
-    PlaceBuilding = 4,
-    Station = 5,
-    Container = 6,
-    FollowerCommand = 7
-}
-
-/// <summary>
 /// Central authority for objects the two players must not consume simultaneously.
 ///
-/// Every durable piece of gameplay state in the expansion records its scene generation, so a
-/// reservation taken before a transition can never gate an object in the next scene. Reservations
-/// also expire on their own, which keeps a dropped release (an exception, a destroyed object, a
-/// stock path that never called back) from locking an object for the rest of the session.
+/// Keyed by <c>(targetId, kind)</c> rather than by target alone, so reservations of compatible
+/// kinds coexist on one object exactly as <see cref="CoopReservationConflictPolicy"/> defines. The
+/// previous single-record-per-target store silently refused every second kind.
 ///
-/// Nothing here allocates per frame: the store is a dictionary keyed by instance id, expiry sweeps
-/// reuse a preallocated id buffer, and there is no LINQ on any path.
+/// Every record carries the scene generation it was taken in. Leases expire, destroyed targets are
+/// swept, and the transition boundary drops the outgoing generation explicitly rather than waiting
+/// for the periodic sweep.
+///
+/// Nothing here allocates per frame: the store is a dictionary, sweeps reuse a preallocated key
+/// buffer, and there is no LINQ on any path.
 /// </summary>
 internal sealed class CoopInteractionReservationService
 {
-    private const float DefaultLeaseSeconds = 8.0f;
     private const float SweepIntervalSeconds = 1.0f;
 
     private readonly ManualLogSource _log;
-    private readonly Dictionary<int, Reservation> _reservations = new();
-    private readonly List<int> _expiredBuffer = new(8);
+    private readonly Dictionary<ReservationKey, Reservation> _reservations = new();
+    private readonly List<ReservationKey> _keyBuffer = new(8);
 
     private float _nextSweepAt;
 
@@ -53,16 +39,19 @@ internal sealed class CoopInteractionReservationService
     internal int ActiveCount => _reservations.Count;
 
     /// <summary>
-    /// Takes the object for <paramref name="owner"/>. Succeeds when the object is free, when the
-    /// same owner already holds it for the same kind (the lease is refreshed), or when the existing
-    /// holder is stale. Fails closed: an unusable target or an unknown owner is never granted.
+    /// Takes the object for <paramref name="owner"/> under <paramref name="kind"/>.
+    ///
+    /// Succeeds when no conflicting reservation is held by the other player, or when this owner
+    /// already holds this exact kind (the lease is refreshed). Fails closed: an unusable target, an
+    /// unknown owner or an unclassified conflict pair is never granted.
     /// </summary>
     internal bool TryAcquire(
         object? target,
         object? owner,
         CoopPlayerSlot slot,
         CoopReservationKind kind,
-        float leaseSeconds = DefaultLeaseSeconds)
+        CoopReservationPolicy policy = CoopReservationPolicy.LeaseWithRefresh,
+        float leaseSeconds = 0.0f)
     {
         if (kind == CoopReservationKind.None ||
             slot == CoopPlayerSlot.None ||
@@ -79,64 +68,108 @@ internal sealed class CoopInteractionReservationService
         }
 
         float now = Time.unscaledTime;
+        float lease = leaseSeconds > 0.0f
+            ? leaseSeconds
+            : CoopReservationConflictPolicy.DefaultLeaseSeconds(policy);
 
-        if (_reservations.TryGetValue(targetId, out Reservation existing))
+        ReservationKey key = new(targetId, kind);
+
+        if (_reservations.TryGetValue(key, out Reservation existing))
         {
             if (IsStale(existing, now))
             {
-                _reservations.Remove(targetId);
+                _reservations.Remove(key);
             }
-            else if (existing.Slot == slot && existing.Kind == kind)
+            else if (existing.Slot == slot)
             {
-                _reservations[targetId] = existing.WithExpiry(now + leaseSeconds);
+                // Same owner re-entering: refresh rather than fail.
+                _reservations[key] = existing.WithExpiry(now + lease);
                 return true;
-            }
-            else if (existing.Kind == kind)
-            {
-                // Same exclusive action, different owner.
-                return false;
             }
             else
             {
-                // Different kinds are allowed to coexist, but only one record fits per object, so
-                // the incumbent keeps it and the newcomer falls back to the stock path.
+                // Same kind, other owner. That is the conflict this service exists for.
                 return false;
             }
         }
 
-        _reservations[targetId] = new Reservation(
-            targetId,
+        // Check every other kind currently held on this target by the other player.
+        if (HasConflictingHold(targetId, slot, kind, now))
+        {
+            return false;
+        }
+
+        _reservations[key] = new Reservation(
             target!,
             owner!,
             slot,
             kind,
+            policy,
             FollowerSceneGeneration.Current,
             now,
-            now + leaseSeconds);
+            now + lease);
 
         OperationalLog.Detail(
             _log,
             "[BF-RESERVATION] ACQUIRED target=" + UnityLiveness.Describe(target) +
             " owner=" + CoopPlayerRegistry.DescribeSlot(slot) +
-            " kind=" + kind);
+            " kind=" + kind + " policy=" + policy);
 
         return true;
     }
 
-    /// <summary>Extends the lease of a reservation the caller already holds.</summary>
+    /// <summary>
+    /// True when another player holds a kind on this target that cannot coexist with
+    /// <paramref name="kind"/>. Scans only the small set of kinds, not the whole store.
+    /// </summary>
+    private bool HasConflictingHold(
+        int targetId,
+        CoopPlayerSlot slot,
+        CoopReservationKind kind,
+        float now)
+    {
+        for (int candidate = 1; candidate <= (int)CoopReservationKind.Inspect; candidate++)
+        {
+            CoopReservationKind other = (CoopReservationKind)candidate;
+            if (other == kind)
+            {
+                continue;
+            }
+
+            if (!_reservations.TryGetValue(new ReservationKey(targetId, other), out Reservation held))
+            {
+                continue;
+            }
+
+            if (IsStale(held, now) || held.Slot == slot)
+            {
+                continue;
+            }
+
+            if (!CoopReservationConflictPolicy.CanCoexist(other, kind))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Extends a lease the caller already holds.</summary>
     internal bool Refresh(
         object? target,
         CoopPlayerSlot slot,
         CoopReservationKind kind,
-        float leaseSeconds = DefaultLeaseSeconds)
+        float leaseSeconds = 0.0f)
     {
         int targetId = UnityLiveness.GetObjectId(target);
-        if (targetId == 0 || !_reservations.TryGetValue(targetId, out Reservation existing))
+        if (targetId == 0)
         {
             return false;
         }
 
-        if (existing.Slot != slot || existing.Kind != kind)
+        ReservationKey key = new(targetId, kind);
+        if (!_reservations.TryGetValue(key, out Reservation existing) || existing.Slot != slot)
         {
             return false;
         }
@@ -144,38 +177,42 @@ internal sealed class CoopInteractionReservationService
         float now = Time.unscaledTime;
         if (IsStale(existing, now))
         {
-            _reservations.Remove(targetId);
+            _reservations.Remove(key);
             return false;
         }
 
-        _reservations[targetId] = existing.WithExpiry(now + leaseSeconds);
+        float lease = leaseSeconds > 0.0f
+            ? leaseSeconds
+            : CoopReservationConflictPolicy.DefaultLeaseSeconds(existing.Policy);
+
+        _reservations[key] = existing.WithExpiry(now + lease);
         return true;
     }
 
     /// <summary>
-    /// Releases a reservation. Safe to call more than once and safe to call from a finalizer after
-    /// the stock body threw, which is how a reservation avoids getting stuck.
+    /// Releases one reservation. Safe to call twice and safe to call from a finalizer after the
+    /// stock body threw, which is what stops a reservation from being stranded.
     /// </summary>
     internal bool Release(object? target, CoopPlayerSlot slot, CoopReservationKind kind)
     {
         int targetId = UnityLiveness.GetObjectId(target);
-        if (targetId == 0 || !_reservations.TryGetValue(targetId, out Reservation existing))
+        if (targetId == 0)
         {
             return false;
         }
 
-        if (existing.Slot != slot || existing.Kind != kind)
+        ReservationKey key = new(targetId, kind);
+        if (!_reservations.TryGetValue(key, out Reservation existing) || existing.Slot != slot)
         {
             return false;
         }
 
-        _reservations.Remove(targetId);
+        _reservations.Remove(key);
 
         OperationalLog.Detail(
             _log,
             "[BF-RESERVATION] RELEASED target=" + UnityLiveness.Describe(target) +
-            " owner=" + CoopPlayerRegistry.DescribeSlot(slot) +
-            " kind=" + kind);
+            " owner=" + CoopPlayerRegistry.DescribeSlot(slot) + " kind=" + kind);
 
         return true;
     }
@@ -187,12 +224,12 @@ internal sealed class CoopInteractionReservationService
             return 0;
         }
 
-        _expiredBuffer.Clear();
-        foreach (KeyValuePair<int, Reservation> pair in _reservations)
+        _keyBuffer.Clear();
+        foreach (KeyValuePair<ReservationKey, Reservation> pair in _reservations)
         {
             if (pair.Value.Slot == slot)
             {
-                _expiredBuffer.Add(pair.Key);
+                _keyBuffer.Add(pair.Key);
             }
         }
 
@@ -200,9 +237,52 @@ internal sealed class CoopInteractionReservationService
     }
 
     /// <summary>
-    /// Drops everything taken in an earlier scene generation. Called from the transition boundary
-    /// while the outgoing objects may still exist, and again once the new scene is running.
+    /// Releases every reservation taken in <paramref name="generation"/>.
+    ///
+    /// The transition boundary calls this with the generation that is going away, <b>before</b>
+    /// <see cref="FollowerSceneGeneration.Advance"/> runs. The previous implementation compared
+    /// against the current generation, so at that moment nothing matched and the outgoing
+    /// reservations survived until the one-second sweep noticed them.
     /// </summary>
+    internal int ReleaseGeneration(int generation, string reason)
+    {
+        if (_reservations.Count == 0)
+        {
+            return 0;
+        }
+
+        _keyBuffer.Clear();
+        foreach (KeyValuePair<ReservationKey, Reservation> pair in _reservations)
+        {
+            if (pair.Value.Generation == generation)
+            {
+                _keyBuffer.Add(pair.Key);
+            }
+        }
+
+        return RemoveBuffered("generation:" + generation.ToString(CultureInfo.InvariantCulture) + ":" + reason);
+    }
+
+    /// <summary>
+    /// Transition boundary helper: no reservation may cross a scene, so everything goes. Logged
+    /// with a count so the export can show the boundary actually cleared.
+    /// </summary>
+    internal int ReleaseAllForTransition(string reason)
+    {
+        int released = ReleaseAll("transition:" + reason);
+
+        if (released > 0)
+        {
+            _log.LogInfo(
+                "[BF-RESERVATION] TRANSITION_CLEARED released=" +
+                released.ToString(CultureInfo.InvariantCulture) +
+                " remaining=" + _reservations.Count.ToString(CultureInfo.InvariantCulture));
+        }
+
+        return released;
+    }
+
+    /// <summary>Kept for callers that only want stale generations dropped.</summary>
     internal int ReleaseAllForScene(string reason)
     {
         if (_reservations.Count == 0)
@@ -210,14 +290,14 @@ internal sealed class CoopInteractionReservationService
             return 0;
         }
 
-        int currentGeneration = FollowerSceneGeneration.Current;
+        int current = FollowerSceneGeneration.Current;
 
-        _expiredBuffer.Clear();
-        foreach (KeyValuePair<int, Reservation> pair in _reservations)
+        _keyBuffer.Clear();
+        foreach (KeyValuePair<ReservationKey, Reservation> pair in _reservations)
         {
-            if (pair.Value.Generation != currentGeneration)
+            if (pair.Value.Generation != current)
             {
-                _expiredBuffer.Add(pair.Key);
+                _keyBuffer.Add(pair.Key);
             }
         }
 
@@ -233,60 +313,70 @@ internal sealed class CoopInteractionReservationService
         }
 
         _reservations.Clear();
+
         OperationalLog.Detail(
             _log,
-            "[BF-RESERVATION] RELEASED_ALL count=" +
-            count.ToString(CultureInfo.InvariantCulture) +
+            "[BF-RESERVATION] RELEASED_ALL count=" + count.ToString(CultureInfo.InvariantCulture) +
             " reason=" + Text.Sanitize(reason));
 
         return count;
     }
 
     /// <summary>
-    /// True when the object is currently held by the other player for the same exclusive action.
-    /// Used to show a discreet "occupied" hint rather than to silently do nothing.
+    /// True when the object is held by the other player under a kind that conflicts with
+    /// <paramref name="kind"/>. Used to show a discreet "busy" hint rather than silently doing
+    /// nothing.
     /// </summary>
     internal bool IsReservedByOther(object? target, CoopPlayerSlot slot, CoopReservationKind kind)
     {
         int targetId = UnityLiveness.GetObjectId(target);
-        if (targetId == 0 || !_reservations.TryGetValue(targetId, out Reservation existing))
+        if (targetId == 0)
         {
             return false;
         }
 
-        if (IsStale(existing, Time.unscaledTime))
+        float now = Time.unscaledTime;
+
+        if (_reservations.TryGetValue(new ReservationKey(targetId, kind), out Reservation same) &&
+            !IsStale(same, now) &&
+            same.Slot != slot)
         {
-            return false;
+            return true;
         }
 
-        return existing.Slot != slot && existing.Kind == kind;
+        return HasConflictingHold(targetId, slot, kind, now);
     }
 
+    /// <summary>Which player holds any conflicting kind on the target, for the busy hint.</summary>
     internal bool TryGetHolder(object? target, out CoopPlayerSlot slot, out CoopReservationKind kind)
     {
         slot = CoopPlayerSlot.None;
         kind = CoopReservationKind.None;
 
         int targetId = UnityLiveness.GetObjectId(target);
-        if (targetId == 0 || !_reservations.TryGetValue(targetId, out Reservation existing))
+        if (targetId == 0)
         {
             return false;
         }
 
-        if (IsStale(existing, Time.unscaledTime))
+        float now = Time.unscaledTime;
+
+        for (int candidate = 1; candidate <= (int)CoopReservationKind.Inspect; candidate++)
         {
-            return false;
+            CoopReservationKind other = (CoopReservationKind)candidate;
+            if (_reservations.TryGetValue(new ReservationKey(targetId, other), out Reservation held) &&
+                !IsStale(held, now))
+            {
+                slot = held.Slot;
+                kind = held.Kind;
+                return true;
+            }
         }
 
-        slot = existing.Slot;
-        kind = existing.Kind;
-        return true;
+        return false;
     }
 
-    /// <summary>
-    /// Low-rate sweep for leases that expired, targets that were destroyed and records from a
-    /// previous scene generation. Runs once a second rather than every frame.
-    /// </summary>
+    /// <summary>Low-rate sweep for expired leases, destroyed targets and stale generations.</summary>
     internal void Tick()
     {
         if (_reservations.Count == 0)
@@ -302,12 +392,12 @@ internal sealed class CoopInteractionReservationService
 
         _nextSweepAt = now + SweepIntervalSeconds;
 
-        _expiredBuffer.Clear();
-        foreach (KeyValuePair<int, Reservation> pair in _reservations)
+        _keyBuffer.Clear();
+        foreach (KeyValuePair<ReservationKey, Reservation> pair in _reservations)
         {
             if (IsStale(pair.Value, now))
             {
-                _expiredBuffer.Add(pair.Key);
+                _keyBuffer.Add(pair.Key);
             }
         }
 
@@ -317,22 +407,21 @@ internal sealed class CoopInteractionReservationService
     private int RemoveBuffered(string reason)
     {
         int removed = 0;
-        for (int index = 0; index < _expiredBuffer.Count; index++)
+        for (int index = 0; index < _keyBuffer.Count; index++)
         {
-            if (_reservations.Remove(_expiredBuffer[index]))
+            if (_reservations.Remove(_keyBuffer[index]))
             {
                 removed++;
             }
         }
 
-        _expiredBuffer.Clear();
+        _keyBuffer.Clear();
 
         if (removed > 0)
         {
             OperationalLog.Detail(
                 _log,
-                "[BF-RESERVATION] SWEPT count=" +
-                removed.ToString(CultureInfo.InvariantCulture) +
+                "[BF-RESERVATION] SWEPT count=" + removed.ToString(CultureInfo.InvariantCulture) +
                 " reason=" + Text.Sanitize(reason));
         }
 
@@ -347,33 +436,64 @@ internal sealed class CoopInteractionReservationService
             !UnityLiveness.IsAlive(reservation.Owner);
     }
 
+    /// <summary>Composite key so several compatible kinds can be held on one object.</summary>
+    private readonly struct ReservationKey : IEquatable<ReservationKey>
+    {
+        internal ReservationKey(int targetId, CoopReservationKind kind)
+        {
+            TargetId = targetId;
+            Kind = kind;
+        }
+
+        internal int TargetId { get; }
+        internal CoopReservationKind Kind { get; }
+
+        public bool Equals(ReservationKey other)
+        {
+            return TargetId == other.TargetId && Kind == other.Kind;
+        }
+
+        public override bool Equals(object? obj)
+        {
+            return obj is ReservationKey other && Equals(other);
+        }
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                return (TargetId * 397) ^ (int)Kind;
+            }
+        }
+    }
+
     private readonly struct Reservation
     {
         internal Reservation(
-            int targetId,
             object target,
             object owner,
             CoopPlayerSlot slot,
             CoopReservationKind kind,
+            CoopReservationPolicy policy,
             int generation,
             float createdAt,
             float expiresAt)
         {
-            TargetId = targetId;
             Target = target;
             Owner = owner;
             Slot = slot;
             Kind = kind;
+            Policy = policy;
             Generation = generation;
             CreatedAt = createdAt;
             ExpiresAt = expiresAt;
         }
 
-        internal int TargetId { get; }
         internal object Target { get; }
         internal object Owner { get; }
         internal CoopPlayerSlot Slot { get; }
         internal CoopReservationKind Kind { get; }
+        internal CoopReservationPolicy Policy { get; }
         internal int Generation { get; }
         internal float CreatedAt { get; }
         internal float ExpiresAt { get; }
@@ -381,14 +501,7 @@ internal sealed class CoopInteractionReservationService
         internal Reservation WithExpiry(float expiresAt)
         {
             return new Reservation(
-                TargetId,
-                Target,
-                Owner,
-                Slot,
-                Kind,
-                Generation,
-                CreatedAt,
-                expiresAt);
+                Target, Owner, Slot, Kind, Policy, Generation, CreatedAt, expiresAt);
         }
     }
 }

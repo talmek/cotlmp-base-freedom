@@ -41,6 +41,14 @@ internal static class Program
         MarkerVisualProducesSpritesAndDistinctColors();
         LeashDampingStaysWithinBounds();
 
+        ConflictMatrixIsSymmetricAndTotal();
+        CompatibleKindsCoexistOnSameTarget();
+        CrossKindConflictBlocks();
+        ReleaseAffectsOnlyItsOwnToken();
+        TransitionClearsBeforeGenerationAdvances();
+        PromptCompletesExactlyOnce();
+        TeleportRefusesWithoutValidatedGround();
+
         if (_failures > 0)
         {
             Console.Error.WriteLine($"Smoke tests failed: {_failures}");
@@ -364,6 +372,155 @@ internal static class Program
             Assert(damping > 0.0f, "damping must never stop the player completely");
             Assert(damping <= 1.0f, "damping must never accelerate the player");
         }
+    }
+
+    // ---- 0.17.0 reservation matrix and lifecycle -------------------------------------------
+
+    // Every pair must have the same answer in both directions, and same-kind must always conflict.
+    private static void ConflictMatrixIsSymmetricAndTotal()
+    {
+        Array kinds = Enum.GetValues(typeof(CoopReservationKind));
+
+        foreach (CoopReservationKind a in kinds)
+        {
+            if (a == CoopReservationKind.None)
+            {
+                continue;
+            }
+
+            Assert(
+                !CoopReservationConflictPolicy.CanCoexist(a, a),
+                $"{a} must conflict with itself");
+
+            foreach (CoopReservationKind b in kinds)
+            {
+                if (b == CoopReservationKind.None)
+                {
+                    continue;
+                }
+
+                Assert(
+                    CoopReservationConflictPolicy.CanCoexist(a, b) ==
+                    CoopReservationConflictPolicy.CanCoexist(b, a),
+                    $"conflict rule for {a}/{b} must be symmetric");
+            }
+        }
+    }
+
+    // The 0.16.0 store held one record per target, so any second kind was refused regardless of
+    // whether it actually conflicted.
+    private static void CompatibleKindsCoexistOnSameTarget()
+    {
+        CoopInteractionReservationService reservations = NewReservations();
+        object target = new();
+        object p1 = new();
+        object p2 = new();
+
+        Assert(
+            reservations.TryAcquire(target, p1, CoopPlayerSlot.Player1, CoopReservationKind.MoveBuilding),
+            "P1 acquires MoveBuilding");
+        Assert(
+            reservations.TryAcquire(target, p2, CoopPlayerSlot.Player2, CoopReservationKind.Inspect),
+            "P2 must be able to Inspect a building P1 is moving");
+        Assert(reservations.ActiveCount == 2, "both reservations must be stored");
+    }
+
+    private static void CrossKindConflictBlocks()
+    {
+        CoopInteractionReservationService reservations = NewReservations();
+        object target = new();
+        object p1 = new();
+        object p2 = new();
+
+        Assert(
+            reservations.TryAcquire(target, p1, CoopPlayerSlot.Player1, CoopReservationKind.Harvest),
+            "P1 acquires Harvest");
+        Assert(
+            !reservations.TryAcquire(target, p2, CoopPlayerSlot.Player2, CoopReservationKind.Maintenance),
+            "Maintenance must not be granted while the same node is being harvested");
+        Assert(
+            reservations.IsReservedByOther(target, CoopPlayerSlot.Player2, CoopReservationKind.Maintenance),
+            "the busy hint must report the conflict");
+    }
+
+    private static void ReleaseAffectsOnlyItsOwnToken()
+    {
+        CoopInteractionReservationService reservations = NewReservations();
+        object target = new();
+        object owner = new();
+
+        reservations.TryAcquire(target, owner, CoopPlayerSlot.Player1, CoopReservationKind.Station);
+        reservations.TryAcquire(target, owner, CoopPlayerSlot.Player1, CoopReservationKind.Inspect);
+        Assert(reservations.ActiveCount == 2, "two tokens on one target");
+
+        reservations.Release(target, CoopPlayerSlot.Player1, CoopReservationKind.Station);
+        Assert(reservations.ActiveCount == 1, "releasing one kind must leave the other intact");
+
+        Assert(
+            !reservations.Release(target, CoopPlayerSlot.Player2, CoopReservationKind.Inspect),
+            "another owner must not be able to release someone else's token");
+    }
+
+    // The 0.16.0 boundary called ReleaseAllForScene before advancing the generation, so the
+    // outgoing reservations still matched the current generation and survived until the sweep.
+    private static void TransitionClearsBeforeGenerationAdvances()
+    {
+        CoopInteractionReservationService reservations = NewReservations();
+        object target = new();
+        object owner = new();
+
+        reservations.TryAcquire(target, owner, CoopPlayerSlot.Player1, CoopReservationKind.Harvest);
+        Assert(reservations.ActiveCount == 1, "precondition: one reservation held");
+
+        int outgoing = FollowerSceneGeneration.Current;
+        Assert(
+            reservations.ReleaseAllForScene("test") == 0,
+            "ReleaseAllForScene alone cannot clear the still-current generation");
+
+        reservations.ReleaseAllForTransition("test");
+        Assert(reservations.ActiveCount == 0, "the transition boundary must clear every reservation");
+
+        FollowerSceneGeneration.Advance();
+        Assert(!FollowerSceneGeneration.IsCurrent(outgoing), "generation must advance after the clear");
+    }
+
+    // Harmony runs a finalizer on the normal return path too, so prefix+postfix+finalizer completed
+    // the scope twice. Only a prefix and a finalizer may be paired.
+    private static void PromptCompletesExactlyOnce()
+    {
+        string promptSource = System.IO.File.ReadAllText(
+            System.IO.Path.Combine(
+                RepositoryRoot(),
+                "src", "COTLMP.BaseFreedom", "Coop", "CoopPromptFeature.cs"));
+
+        Assert(
+            !promptSource.Contains("nameof(InteractPostfix)"),
+            "the prompt patch must not pair a postfix with a finalizer");
+        Assert(
+            promptSource.Contains("nameof(InteractFinalizer)"),
+            "the prompt patch must keep its finalizer as the single completion edge");
+        Assert(
+            promptSource.Contains("CoopReservationPolicy.EntryOnly"),
+            "the prompt gate must use the EntryOnly policy, not a long generic lease");
+    }
+
+    // "No collider" is not proof of ground, and the partner's own position is not a valid
+    // destination. Without a positively validated spot, no teleport may happen.
+    private static void TeleportRefusesWithoutValidatedGround()
+    {
+        // The stub Physics2D never reports a hit, so no candidate can validate.
+        Assert(
+            !CoopPlayerContracts.TryFindSafeSpotNear(default, out _),
+            "with no validated ground the teleport must refuse rather than fall back to the anchor");
+
+        string cameraSource = System.IO.File.ReadAllText(
+            System.IO.Path.Combine(
+                RepositoryRoot(),
+                "src", "COTLMP.BaseFreedom", "Coop", "CoopPlayerContracts.cs"));
+
+        Assert(
+            cameraSource.Contains("HasGroundBeneath"),
+            "the destination check must include a positive ground probe");
     }
 
     private static string RepositoryRoot()

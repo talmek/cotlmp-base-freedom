@@ -249,9 +249,14 @@ internal sealed class CoopPingFeature : ICoopFeature
             }
         }
 
-        // No targeted interaction: mark the ground a short distance ahead of the player, which is
-        // what a player pointing at "over there" expects.
-        position = origin + (playerTransform.right * 0.0f);
+        // No targeted interaction: mark a point genuinely ahead of the player. The facing comes from
+        // the sprite flip the game already maintains, so the marker lands where the player is
+        // looking rather than on their own feet.
+        Vector3 forward = CoopPlayerContracts.GetFacingDirection(player, playerTransform);
+        Vector3 ahead = origin + (forward * Math.Max(1.0f, _context.Config.PingForwardDistance.Value));
+
+        // Prefer a spot with no blocking collider, so the marker is not planted inside a wall.
+        position = CoopPlayerContracts.IsSpotClear(ahead) ? ahead : origin + (forward * 1.0f);
         position.y += MarkerWorldHeight;
         return true;
     }

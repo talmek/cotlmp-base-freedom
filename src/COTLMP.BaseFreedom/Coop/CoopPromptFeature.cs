@@ -46,6 +46,7 @@ internal sealed class CoopPromptFeature : ICoopFeature
     private object? _player1Target;
     private object? _player2Target;
     private int _blockedByReservation;
+    private int _completions;
     private int _independentInteractions;
     private bool _started;
 
@@ -77,15 +78,13 @@ internal sealed class CoopPromptFeature : ICoopFeature
 
         try
         {
+            // Prefix + finalizer only. Harmony runs the finalizer on the normal return path as well
+            // as on an exception, so pairing it with a postfix would complete the scope twice.
             _context.Harmony.Patch(
                 interact,
                 prefix: new HarmonyMethod(typeof(CoopPromptFeature), nameof(InteractPrefix))
                 {
                     priority = 900
-                },
-                postfix: new HarmonyMethod(typeof(CoopPromptFeature), nameof(InteractPostfix))
-                {
-                    priority = 0
                 },
                 finalizer: new HarmonyMethod(typeof(CoopPromptFeature), nameof(InteractFinalizer)));
         }
@@ -214,7 +213,7 @@ internal sealed class CoopPromptFeature : ICoopFeature
                 owner,
                 slot,
                 CoopReservationKind.Interact,
-                leaseSeconds: 2.0f))
+                CoopReservationPolicy.EntryOnly))
         {
             active._blockedByReservation++;
             OperationalLog.Throttled(
@@ -229,50 +228,58 @@ internal sealed class CoopPromptFeature : ICoopFeature
         lastFrame = now;
         active._independentInteractions++;
 
-        // Hand the navigator to this player through the coordinator, which validates the owner and
-        // refuses a destroyed or previous-generation one. The stock line does it unconditionally.
-        NavigatorOwnershipCoordinator.SetOwner(owner);
+        // Scope the navigator to this player for the duration of the stock body. The stock line
+        // inside Interact assigns AllowInputOnlyFromPlayer unconditionally; entering a coordinator
+        // scope here means the value is validated on the way in and restored on the way out, so a
+        // pinned modal owner still wins and no stale owner survives the call.
+        NavigatorScope navigatorScope = NavigatorOwnershipCoordinator.EnterScope(owner);
 
-        __state = new PromptCallState(interaction, owner, slot);
+        __state = new PromptCallState(interaction, owner, slot, navigatorScope);
         return true;
     }
 
-    private static void InteractPostfix(PromptCallState __state)
-    {
-        Complete(__state);
-    }
-
+    /// <summary>
+    /// The single completion edge. Harmony invokes a finalizer both when the body returns normally
+    /// and when it throws, so this is the only place the scope is closed.
+    /// </summary>
     private static Exception? InteractFinalizer(Exception? __exception, PromptCallState __state)
     {
-        // Runs even when the stock body throws, so a reservation can never be stranded.
-        Complete(__state);
-        return __exception;
-    }
-
-    private static void Complete(PromptCallState state)
-    {
-        if (!state.Active)
+        if (!__state.Active)
         {
-            return;
+            return __exception;
         }
 
         CoopPromptFeature? active = _active;
         if (active == null)
         {
-            return;
+            return __exception;
         }
+
+        active._completions++;
+
+        // Restore the navigator before anything else, so a failure below cannot leave this player
+        // owning input they no longer have an interaction for.
+        NavigatorOwnershipCoordinator.RestoreScope(__state.NavigatorScope);
 
         // The stock body has run. Clearing the shared static lets the other player interact on the
         // very next frame instead of waiting out a lockout they never triggered.
         CoopInteractionContracts.TryResetSharedInteractionFrame();
 
-        // The interaction itself is short; the reservation exists to stop a simultaneous double
-        // consume, not to hold the object for the duration of whatever the interaction opened.
+        // EntryOnly: this reservation exists to stop two simultaneous dispatches of the same stock
+        // call, not to hold the object for whatever the interaction opened. A work adapter or a
+        // builder session takes its own durable reservation on top.
         active._context.Reservations.Release(
-            state.Interaction,
-            state.Slot,
+            __state.Interaction,
+            __state.Slot,
             CoopReservationKind.Interact);
+
+        return __exception;
     }
+
+    /// <summary>Completion count, used by the smoke test that proves one call closes one scope.</summary>
+    internal int CompletionCount => _completions;
+
+    internal int IndependentInteractionCount => _independentInteractions;
 
     private ref float GetLastFrame(CoopPlayerSlot slot)
     {
@@ -289,17 +296,23 @@ internal sealed class CoopPromptFeature : ICoopFeature
     {
         internal static PromptCallState Inactive => default;
 
-        internal PromptCallState(object? interaction, object? owner, CoopPlayerSlot slot)
+        internal PromptCallState(
+            object? interaction,
+            object? owner,
+            CoopPlayerSlot slot,
+            NavigatorScope navigatorScope)
         {
             Interaction = interaction;
             Owner = owner;
             Slot = slot;
+            NavigatorScope = navigatorScope;
             Active = true;
         }
 
         internal object? Interaction { get; }
         internal object? Owner { get; }
         internal CoopPlayerSlot Slot { get; }
+        internal NavigatorScope NavigatorScope { get; }
         internal bool Active { get; }
     }
 }
