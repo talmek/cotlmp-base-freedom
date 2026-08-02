@@ -19,7 +19,6 @@ namespace COTLMP.BaseFreedom.Coop;
 /// </summary>
 internal sealed class BaseFreedomRecoveryController : ICoopFeature
 {
-    private const int EmergencyKey = CoopKeyCodes.F10;
 
     private readonly BaseFreedomRuntimeContext _context;
     private readonly Dictionary<RecoveryCondition, float> _firstObservedAt = new();
@@ -50,7 +49,7 @@ internal sealed class BaseFreedomRecoveryController : ICoopFeature
         _context.Log.LogInfo(
             "[BF-RECOVERY] STARTED automatic=" +
             Text.Bool(_context.Config.AutomaticRecoveryEnabled.Value) +
-            " hotkey=" + (_context.Config.EmergencyRecoveryHotkeyEnabled.Value ? "F10" : "off") +
+            " hotkey=" + (_context.Config.EmergencyRecoveryHotkeyEnabled.Value ? _context.Config.EmergencyRecoveryKey.Value.ToString(CultureInfo.InvariantCulture) : "off") +
             " interval=" + Format(_context.Config.RecoveryCheckIntervalSeconds.Value) +
             "s timeout=" + Format(_context.Config.RecoveryInvalidStateTimeoutSeconds.Value) +
             "s scope=base-freedom-state-only");
@@ -79,7 +78,7 @@ internal sealed class BaseFreedomRecoveryController : ICoopFeature
         }
 
         if (_context.Config.EmergencyRecoveryHotkeyEnabled.Value &&
-            LegacyKeyInput.GetKeyDown(EmergencyKey))
+            LegacyKeyInput.GetKeyDown(_context.Config.EmergencyRecoveryKey.Value))
         {
             RunManualRecovery();
         }
@@ -216,15 +215,30 @@ internal sealed class BaseFreedomRecoveryController : ICoopFeature
         // Layered: references first, then ownership, then sessions, then reservations. UI is never
         // closed here, because this controller cannot prove a menu belongs to the invalid state.
         int released = 0;
-        string detail;
+        string detail = string.Empty;
 
         switch (condition)
         {
             case RecoveryCondition.StaleFollowerSession:
             case RecoveryCondition.DestroyedSessionParticipant:
-                released = EndInvalidSessions(condition);
-                detail = "sessions=" + released.ToString(CultureInfo.InvariantCulture);
+            {
+                // Delegates to the owner of the state. Setting session.Ended from here would make
+                // EndSession a no-op on its first line and leave the session registered forever.
+                IndependentFollowerInteractionController? interactions =
+                    IndependentFollowerInteractionController.Active;
+
+                if (interactions != null)
+                {
+                    released = interactions.ReleaseInvalidSessions("recovery", out string sessionDetail);
+                    detail = released > 0 ? sessionDetail : "sessions=0";
+                }
+                else
+                {
+                    detail = "sessions=0";
+                }
+
                 break;
+            }
 
             case RecoveryCondition.NavigatorOwnerInvalid:
                 released = NavigatorOwnershipCoordinator.DropInvalidSelectable("recovery") ? 1 : 0;
@@ -254,55 +268,15 @@ internal sealed class BaseFreedomRecoveryController : ICoopFeature
     }
 
     /// <summary>
-    /// Ends only sessions that are provably unusable. A session with a live owner, follower and
-    /// interaction in the current generation is left alone even if it has been open a long time.
-    /// </summary>
-    private int EndInvalidSessions(RecoveryCondition condition)
-    {
-        IndependentFollowerInteractionController? interactions =
-            IndependentFollowerInteractionController.Active;
-        if (interactions == null)
-        {
-            return 0;
-        }
-
-        _sessionBuffer.Clear();
-        foreach (FollowerLocalSession session in interactions.Sessions)
-        {
-            bool invalid = condition == RecoveryCondition.StaleFollowerSession
-                ? !FollowerSceneGeneration.IsCurrent(session.Generation)
-                : !UnityLiveness.IsAlive(session.Owner) ||
-                  !UnityLiveness.IsAlive(session.Follower) ||
-                  !UnityLiveness.IsAlive(session.Interaction);
-
-            if (invalid && !session.Ended)
-            {
-                _sessionBuffer.Add(session);
-            }
-        }
-
-        int ended = 0;
-        for (int index = 0; index < _sessionBuffer.Count; index++)
-        {
-            // Marking Ended makes the session non-blocking and inert immediately; the interaction
-            // controller's own Tick removes it on the next pass through its normal exit path.
-            _sessionBuffer[index].Ended = true;
-            ended++;
-        }
-
-        _sessionBuffer.Clear();
-        return ended;
-    }
-
-    /// <summary>
-    /// Manual emergency release. Clears only Base Freedom state: reservations, stale sessions and
+    /// Manual emergency release. Clears only Base Freedom state: reservations, invalid sessions and
     /// an unusable navigator selectable. It does not cancel quests, does not touch the save and
     /// does not teleport anyone.
     /// </summary>
     private void RunManualRecovery()
     {
-        int sessions = EndInvalidSessions(RecoveryCondition.DestroyedSessionParticipant) +
-            EndInvalidSessions(RecoveryCondition.StaleFollowerSession);
+        string sessionDetail = string.Empty;
+        int sessions = IndependentFollowerInteractionController.Active
+            ?.ReleaseInvalidSessions("manual-recovery", out sessionDetail) ?? 0;
         int reservations = _context.Reservations.ReleaseAll("manual-recovery");
         bool selectable = NavigatorOwnershipCoordinator.DropInvalidSelectable("manual-recovery");
 

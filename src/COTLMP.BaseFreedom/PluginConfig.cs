@@ -24,6 +24,7 @@ internal sealed class PluginConfig
         ConfigEntry<float> recoveryCheckIntervalSeconds,
         ConfigEntry<float> recoveryInvalidStateTimeoutSeconds,
         ConfigEntry<bool> emergencyRecoveryHotkeyEnabled,
+        ConfigEntry<int> emergencyRecoveryKey,
         ConfigEntry<bool> ownershipIndicatorsEnabled,
         ConfigEntry<bool> ownershipShowPlayerLabel,
         ConfigEntry<bool> ownershipShowOwnerOutline,
@@ -37,9 +38,12 @@ internal sealed class PluginConfig
         ConfigEntry<bool> coopPingEnabled,
         ConfigEntry<float> pingDurationSeconds,
         ConfigEntry<float> pingCooldownSeconds,
+        ConfigEntry<int> pingKeyPlayer1,
+        ConfigEntry<int> pingKeyPlayer2,
         ConfigEntry<bool> enhancedCameraEnabled,
         ConfigEntry<bool> offscreenIndicatorsEnabled,
         ConfigEntry<bool> softLeashEnabled,
+        ConfigEntry<float> recoveryTeleportTimeoutSeconds,
         ConfigEntry<bool> recoveryTeleportEnabled,
         ConfigEntry<bool> cameraEnabled,
         ConfigEntry<float> cameraMaximumDistance,
@@ -67,6 +71,7 @@ internal sealed class PluginConfig
         RecoveryCheckIntervalSeconds = recoveryCheckIntervalSeconds;
         RecoveryInvalidStateTimeoutSeconds = recoveryInvalidStateTimeoutSeconds;
         EmergencyRecoveryHotkeyEnabled = emergencyRecoveryHotkeyEnabled;
+        EmergencyRecoveryKey = emergencyRecoveryKey;
         OwnershipIndicatorsEnabled = ownershipIndicatorsEnabled;
         OwnershipShowPlayerLabel = ownershipShowPlayerLabel;
         OwnershipShowOwnerOutline = ownershipShowOwnerOutline;
@@ -80,9 +85,12 @@ internal sealed class PluginConfig
         CoopPingEnabled = coopPingEnabled;
         PingDurationSeconds = pingDurationSeconds;
         PingCooldownSeconds = pingCooldownSeconds;
+        PingKeyPlayer1 = pingKeyPlayer1;
+        PingKeyPlayer2 = pingKeyPlayer2;
         EnhancedCameraEnabled = enhancedCameraEnabled;
         OffscreenIndicatorsEnabled = offscreenIndicatorsEnabled;
         SoftLeashEnabled = softLeashEnabled;
+        RecoveryTeleportTimeoutSeconds = recoveryTeleportTimeoutSeconds;
         RecoveryTeleportEnabled = recoveryTeleportEnabled;
         CameraEnabled = cameraEnabled;
         CameraMaximumDistance = cameraMaximumDistance;
@@ -111,6 +119,7 @@ internal sealed class PluginConfig
     internal ConfigEntry<float> RecoveryCheckIntervalSeconds { get; }
     internal ConfigEntry<float> RecoveryInvalidStateTimeoutSeconds { get; }
     internal ConfigEntry<bool> EmergencyRecoveryHotkeyEnabled { get; }
+    internal ConfigEntry<int> EmergencyRecoveryKey { get; }
     internal ConfigEntry<bool> OwnershipIndicatorsEnabled { get; }
     internal ConfigEntry<bool> OwnershipShowPlayerLabel { get; }
     internal ConfigEntry<bool> OwnershipShowOwnerOutline { get; }
@@ -124,9 +133,12 @@ internal sealed class PluginConfig
     internal ConfigEntry<bool> CoopPingEnabled { get; }
     internal ConfigEntry<float> PingDurationSeconds { get; }
     internal ConfigEntry<float> PingCooldownSeconds { get; }
+    internal ConfigEntry<int> PingKeyPlayer1 { get; }
+    internal ConfigEntry<int> PingKeyPlayer2 { get; }
     internal ConfigEntry<bool> EnhancedCameraEnabled { get; }
     internal ConfigEntry<bool> OffscreenIndicatorsEnabled { get; }
     internal ConfigEntry<bool> SoftLeashEnabled { get; }
+    internal ConfigEntry<float> RecoveryTeleportTimeoutSeconds { get; }
     internal ConfigEntry<bool> RecoveryTeleportEnabled { get; }
     internal ConfigEntry<bool> CameraEnabled { get; }
     internal ConfigEntry<float> CameraMaximumDistance { get; }
@@ -159,7 +171,8 @@ internal sealed class PluginConfig
             config.Bind("Recovery", "AutomaticRecoveryEnabled", false, "Detecta e libera estados internos do Base Freedom comprovadamente inválidos (sessão órfã, owner destruído, reserva expirada). Nunca encerra quest, tutorial, ritual, level-up ou transição em andamento."),
             config.Bind("Recovery", "RecoveryCheckIntervalSeconds", 1.0f, "Intervalo entre verificações de recuperação. Valores baixos aumentam o custo por segundo sem detectar nada mais cedo."),
             config.Bind("Recovery", "RecoveryInvalidStateTimeoutSeconds", 3.0f, "Tempo que um estado precisa permanecer inválido antes de ser recuperado. Existe para não confundir animação longa ou interação lenta com travamento."),
-            config.Bind("Recovery", "EmergencyRecoveryHotkeyEnabled", false, "Habilita F10 como liberação manual de emergência do estado do Base Freedom. Não altera save, não cancela quests e não teleporta."),
+            config.Bind("Recovery", "EmergencyRecoveryHotkeyEnabled", false, "Habilita a liberação manual de emergência do estado do Base Freedom. Não altera save, não cancela quests e não teleporta."),
+            config.Bind("Recovery", "EmergencyRecoveryKey", 293, "Tecla da recuperação manual (código UnityEngine.KeyCode; 293 = F10)."),
 
             config.Bind("Ownership Indicators", "Enabled", false, "Marca discretamente qual jogador controla cada interface cooperativa."),
             config.Bind("Ownership Indicators", "ShowPlayerLabel", true, "Exibe o rótulo curto P1/P2 na interface pertencente a cada jogador."),
@@ -179,10 +192,13 @@ internal sealed class PluginConfig
             config.Bind("Coop Ping", "Enabled", false, "Permite que cada jogador marque temporariamente uma posição, seguidor, construção ou recurso para o outro. EXPERIMENTAL."),
             config.Bind("Coop Ping", "PingDurationSeconds", 5.0f, "Tempo que um ping permanece visível antes de desaparecer."),
             config.Bind("Coop Ping", "PingCooldownSeconds", 1.0f, "Intervalo mínimo entre dois pings do mesmo jogador."),
+            config.Bind("Coop Ping", "PingKeyPlayer1", 289, "Tecla do Player 1 (código UnityEngine.KeyCode; 289 = F6)."),
+            config.Bind("Coop Ping", "PingKeyPlayer2", 290, "Tecla do Player 2 (código UnityEngine.KeyCode; 290 = F7)."),
 
             config.Bind("Smart Camera", "EnhancedCameraEnabled", false, "Habilita os auxílios cooperativos de navegação sobre a câmera compartilhada. Não altera a matemática do zoom dinâmico."),
             config.Bind("Smart Camera", "OffscreenIndicatorsEnabled", true, "Mostra uma seta na borda apontando para o jogador que saiu da área visível."),
             config.Bind("Smart Camera", "SoftLeashEnabled", false, "Reduz gradualmente o afastamento extremo entre os jogadores. Nunca atua em cutscene, ritual, transição ou estado especial. EXPERIMENTAL."),
+            config.Bind("Smart Camera", "RecoveryTeleportTimeoutSeconds", 6.0f, "Tempo que a distância precisa permanecer inválida antes do reposicionamento de emergência."),
             config.Bind("Smart Camera", "RecoveryTeleportEnabled", false, "Último recurso: reposiciona um jogador preso perto do outro após a distância permanecer inválida. Desligado por padrão. EXPERIMENTAL."),
 
             config.Bind("Base Camera", "Enabled", false, "Ativa o zoom dinâmico somente na base e com pelo menos dois jogadores ativos."),

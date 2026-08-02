@@ -34,6 +34,8 @@ $managedFiles = @(
     'UnityEngine.CoreModule.dll',
     'UnityEngine.UIModule.dll',
     'UnityEngine.UI.dll',
+    'UnityEngine.TextRenderingModule.dll',
+    'UnityEngine.Physics2DModule.dll',
     'Unity.TextMeshPro.dll',
     'Rewired_Core.dll',
     'DOTween.dll',

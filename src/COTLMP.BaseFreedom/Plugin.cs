@@ -102,6 +102,11 @@ public sealed class Plugin : BaseUnityPlugin
         RegisterCoopFeatures(_coopContext);
         _coopContext.LogStartupSummary();
 
+        // Typed hook rather than reflection: the transition boundary now tears down expansion state
+        // as well as follower state, in the same pass and before the generation advances.
+        BaseFreedomRuntimeContext coopContext = _coopContext;
+        _followerSceneTransitionController?.BindExpansion(coopContext.ReleaseForSceneTransition);
+
         if (Settings.DiagnosticsEnabled.Value)
         {
             _runtimeDiagnostics = new RuntimeDiagnostics(Log, Settings);
@@ -125,6 +130,7 @@ public sealed class Plugin : BaseUnityPlugin
     /// </summary>
     private static void RegisterCoopFeatures(BaseFreedomRuntimeContext context)
     {
+        context.Register(new CoopPromptFeature(context));
         context.Register(new CoopPingFeature(context));
         context.Register(new SmartCameraAssistFeature(context));
         context.Register(new BaseFreedomRecoveryController(context));

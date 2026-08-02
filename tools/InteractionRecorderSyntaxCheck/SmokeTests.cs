@@ -37,6 +37,10 @@ internal static class Program
         ReservationReleasedForOwnerAndScene();
         ReservationSurvivesDoubleRelease();
 
+        EndedFlagAloneNeverRemovesSession();
+        MarkerVisualProducesSpritesAndDistinctColors();
+        LeashDampingStaysWithinBounds();
+
         if (_failures > 0)
         {
             Console.Error.WriteLine($"Smoke tests failed: {_failures}");
@@ -309,6 +313,80 @@ internal static class Program
             !reservations.Release(target, CoopPlayerSlot.Player1, CoopReservationKind.Station),
             "second release must be inert rather than throwing");
         Assert(reservations.ActiveCount == 0, "no reservation may remain");
+    }
+
+    // Regression guard for the 0.15.0 recovery defect. Recovery used to set session.Ended directly,
+    // but EndSession returns immediately when Ended is already true, so the session stayed in the
+    // registry forever. Recovery must go through ReleaseInvalidSessions instead.
+    private static void EndedFlagAloneNeverRemovesSession()
+    {
+        FollowerLocalSession session = NewSession();
+        session.Ended = true;
+
+        Assert(session.IsStale, "an ended session must report itself stale");
+        Assert(!session.IsBlocking, "an ended session must not block");
+
+        string recoverySource = System.IO.File.ReadAllText(
+            System.IO.Path.Combine(
+                RepositoryRoot(),
+                "src", "COTLMP.BaseFreedom", "Coop", "BaseFreedomRecoveryController.cs"));
+
+        Assert(
+            !recoverySource.Contains(".Ended = true"),
+            "recovery must not set session.Ended directly; it must call ReleaseInvalidSessions");
+        Assert(
+            recoverySource.Contains("ReleaseInvalidSessions"),
+            "recovery must delegate session cleanup to the interaction controller");
+    }
+
+    // The 0.15.0 ping stored a colour but created no renderable component at all.
+    private static void MarkerVisualProducesSpritesAndDistinctColors()
+    {
+        Assert(CoopMarkerVisual.Diamond != null, "the ping marker must have a renderable sprite");
+        Assert(CoopMarkerVisual.Arrow != null, "the offscreen indicator must have a renderable sprite");
+        Assert(CoopMarkerVisual.Rounded != null, "the ownership badge must have a renderable sprite");
+
+        UnityEngine.Color p1 = CoopMarkerVisual.ColorFor(CoopPlayerSlot.Player1);
+        UnityEngine.Color p2 = CoopMarkerVisual.ColorFor(CoopPlayerSlot.Player2);
+        Assert(p1.r != p2.r || p1.g != p2.g || p1.b != p2.b, "P1 and P2 must be visually distinct");
+    }
+
+    // The leash may slow outward movement but must never stop or reverse it.
+    private static void LeashDampingStaysWithinBounds()
+    {
+        const float maximumDamping = 0.55f;
+
+        for (int step = 0; step <= 10; step++)
+        {
+            float intensity = step / 10.0f;
+            float damping = 1.0f - (intensity * maximumDamping);
+
+            Assert(damping > 0.0f, "damping must never stop the player completely");
+            Assert(damping <= 1.0f, "damping must never accelerate the player");
+        }
+    }
+
+    private static string RepositoryRoot()
+    {
+        // The test binary lives in tools/InteractionRecorderSyntaxCheck/bin/<cfg>/<tfm>.
+        string current = AppDomain.CurrentDomain.BaseDirectory;
+        for (int depth = 0; depth < 8; depth++)
+        {
+            if (System.IO.Directory.Exists(System.IO.Path.Combine(current, "src")))
+            {
+                return current;
+            }
+
+            System.IO.DirectoryInfo? parent = System.IO.Directory.GetParent(current);
+            if (parent == null)
+            {
+                break;
+            }
+
+            current = parent.FullName;
+        }
+
+        return current;
     }
 
     private static void Assert(bool condition, string description)

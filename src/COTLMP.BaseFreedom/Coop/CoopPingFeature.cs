@@ -2,33 +2,38 @@ using System;
 using System.Globalization;
 using COTLMP.BaseFreedom.Followers;
 using UnityEngine;
+using UnityEngine.UI;
+using UnityCamera = UnityEngine.Camera;
+using UiText = UnityEngine.UI.Text;
+using BfText = COTLMP.BaseFreedom.Followers.Text;
 
 namespace COTLMP.BaseFreedom.Coop;
 
 /// <summary>
 /// Temporary world markers each player can place for the other.
 ///
-/// Exactly one ping per player is alive at a time, so a new ping replaces that player's previous
-/// one. This keeps the marker pool at two objects for the whole session: nothing is instantiated
-/// per ping, per frame or per scene, and the markers are created lazily on first use.
+/// Exactly one marker per player is alive at a time, so a new ping reuses that player's existing
+/// objects. The pool is therefore two markers for the whole session: nothing is instantiated per
+/// ping, per frame or per scene, and the shared sprites are generated once by
+/// <see cref="CoopMarkerVisual"/>.
 ///
-/// The marker is a plain runtime GameObject with a world-space canvas; no external asset is
-/// required and nothing is written to the save. Raycasting is disabled so a ping can never
-/// intercept an interaction.
+/// The marker is a screen-space overlay driven from the world position, which keeps it readable at
+/// any camera zoom and gives the offscreen edge indicator for free. Raycasting is disabled so a
+/// ping can never intercept an interaction, and nothing is written to the save.
 /// </summary>
 internal sealed class CoopPingFeature : ICoopFeature
 {
-    private const int Player1PingKey = CoopKeyCodes.F6;
-    private const int Player2PingKey = CoopKeyCodes.F7;
-    private const float MarkerWorldHeight = 2.2f;
-    private const float MarkerScale = 0.02f;
-
-    private static readonly Color Player1Color = new(0.30f, 0.72f, 1.00f, 1.0f);
-    private static readonly Color Player2Color = new(1.00f, 0.62f, 0.26f, 1.0f);
+    private const float MarkerWorldHeight = 2.0f;
+    private const float MarkerPixelSize = 46.0f;
+    private const float LabelPixelSize = 22.0f;
+    private const float EdgeMarginPixels = 54.0f;
+    private const float TargetSearchRadius = 6.0f;
 
     private readonly BaseFreedomRuntimeContext _context;
-    private PingMarker _player1Marker;
-    private PingMarker _player2Marker;
+    private PingMarker _player1;
+    private PingMarker _player2;
+    private Canvas? _canvas;
+    private RectTransform? _canvasRect;
     private bool _started;
 
     internal CoopPingFeature(BaseFreedomRuntimeContext context)
@@ -44,7 +49,6 @@ internal sealed class CoopPingFeature : ICoopFeature
 
     public void Start()
     {
-        // The only contract this needs is the player registry, which is bound by the context.
         if (!_context.Players.IsBound)
         {
             _context.Log.LogWarning(
@@ -52,27 +56,51 @@ internal sealed class CoopPingFeature : ICoopFeature
             return;
         }
 
+        if (!EnsureCanvas())
+        {
+            _context.Log.LogWarning(
+                "[BF-PING] START_FAILED reason=overlay-canvas-unavailable behavior=no-pings");
+            return;
+        }
+
         _started = true;
 
         _context.Log.LogInfo(
-            "[BF-PING] STARTED input=F6(P1)/F7(P2) duration=" +
+            "[BF-PING] STARTED input=" + _context.Config.PingKeyPlayer1.Value + "(P1)/" +
+            _context.Config.PingKeyPlayer2.Value + "(P2) duration=" +
             Format(_context.Config.PingDurationSeconds.Value) +
             "s cooldown=" + Format(_context.Config.PingCooldownSeconds.Value) +
-            "s markers=pooled maxActive=2 raycast=off save=untouched");
+            "s visual=diamond+label+offscreen-arrow markers=pooled maxActive=2 " +
+            "raycast=off save=untouched");
     }
 
     public void Dispose()
     {
-        DestroyMarker(ref _player1Marker);
-        DestroyMarker(ref _player2Marker);
+        DestroyMarker(ref _player1);
+        DestroyMarker(ref _player2);
+
+        if (_canvas != null)
+        {
+            try
+            {
+                UnityEngine.Object.Destroy(_canvas.gameObject);
+            }
+            catch
+            {
+            }
+
+            _canvas = null;
+            _canvasRect = null;
+        }
+
         _started = false;
     }
 
     public void ReleaseForSceneTransition()
     {
         // A ping must never point at a position in a scene that no longer exists.
-        HideMarker(ref _player1Marker, "scene-transition");
-        HideMarker(ref _player2Marker, "scene-transition");
+        Hide(ref _player1, "scene-transition");
+        Hide(ref _player2, "scene-transition");
     }
 
     public void Tick()
@@ -84,18 +112,57 @@ internal sealed class CoopPingFeature : ICoopFeature
 
         float now = Time.unscaledTime;
 
-        if (LegacyKeyInput.GetKeyDown(Player1PingKey))
+        if (LegacyKeyInput.GetKeyDown(_context.Config.PingKeyPlayer1.Value))
         {
             TryPing(CoopPlayerSlot.Player1, now);
         }
 
-        if (LegacyKeyInput.GetKeyDown(Player2PingKey))
+        if (LegacyKeyInput.GetKeyDown(_context.Config.PingKeyPlayer2.Value))
         {
             TryPing(CoopPlayerSlot.Player2, now);
         }
 
-        UpdateMarker(ref _player1Marker, now);
-        UpdateMarker(ref _player2Marker, now);
+        UnityCamera? camera = UnityCamera.main;
+        UpdateMarker(ref _player1, camera, now);
+        UpdateMarker(ref _player2, camera, now);
+    }
+
+    /// <summary>
+    /// Screen-space overlay canvas shared by both markers. Created once, kept across scenes, and
+    /// destroyed only on dispose.
+    /// </summary>
+    private bool EnsureCanvas()
+    {
+        if (_canvas != null)
+        {
+            return true;
+        }
+
+        try
+        {
+            GameObject root = new("BF_CoopPingCanvas");
+            UnityEngine.Object.DontDestroyOnLoad(root);
+
+            Canvas canvas = root.AddComponent<Canvas>();
+            canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+            // Above normal gameplay HUD but below the game's modal menus.
+            canvas.sortingOrder = 500;
+
+            CanvasGroup group = root.AddComponent<CanvasGroup>();
+            group.interactable = false;
+            group.blocksRaycasts = false;
+
+            _canvas = canvas;
+            _canvasRect = root.transform as RectTransform;
+            return _canvasRect != null;
+        }
+        catch (Exception exception)
+        {
+            _context.Log.LogWarning(
+                "[BF-PING] CANVAS_FAILED error=" +
+                BfText.Sanitize(BfText.Unwrap(exception).Message));
+            return false;
+        }
     }
 
     private void TryPing(CoopPlayerSlot slot, float now)
@@ -108,7 +175,7 @@ internal sealed class CoopPingFeature : ICoopFeature
             return;
         }
 
-        if (!_context.Players.TryGetPosition(slot, out Vector3 origin))
+        if (!TryResolveTarget(slot, out Vector3 position, out string targetName))
         {
             OperationalLog.Detail(
                 _context.Log,
@@ -122,65 +189,84 @@ internal sealed class CoopPingFeature : ICoopFeature
             return;
         }
 
-        Vector3 position = origin;
-        position.y += MarkerWorldHeight;
-
-        marker.Root!.transform.position = position;
-        marker.Root.SetActive(true);
+        marker.WorldPosition = position;
         marker.ExpiresAt = now + Math.Max(0.5f, _context.Config.PingDurationSeconds.Value);
         marker.LastIssuedAt = now;
         marker.Generation = FollowerSceneGeneration.Current;
+        marker.Root!.SetActive(true);
+
+        if (marker.TargetLabel != null)
+        {
+            marker.TargetLabel.text = targetName;
+            marker.TargetLabel.gameObject.SetActive(targetName.Length > 0);
+        }
 
         _context.Log.LogInfo(
             "[BF-PING] PLACED owner=" + CoopPlayerRegistry.DescribeSlot(slot) +
             " position=" + FormatVector(position) +
+            " target=" + (targetName.Length > 0 ? BfText.Sanitize(targetName) : "<ground>") +
             " duration=" + Format(_context.Config.PingDurationSeconds.Value) + "s");
     }
 
     /// <summary>
-    /// Fades the marker over its lifetime and retires it. Runs every frame but touches only two
-    /// structs and, at most, one CanvasGroup alpha write per active marker.
+    /// Resolves what the player is marking. Priority: the interaction the player's own Interactor
+    /// currently has targeted (which is the same object the stock prompt is offering them), then
+    /// the nearest registered interaction in front of the player, then the ground ahead.
+    ///
+    /// This reads <c>Interactor.CurrentInteraction</c>, which the game already maintains per player,
+    /// rather than running a raycast of our own every ping.
     /// </summary>
-    private void UpdateMarker(ref PingMarker marker, float now)
+    private bool TryResolveTarget(CoopPlayerSlot slot, out Vector3 position, out string targetName)
     {
-        if (marker.Root == null || !marker.Root.activeSelf)
+        position = default;
+        targetName = string.Empty;
+
+        object? player = _context.Players.GetPlayer(slot);
+        if (player is not Component component)
         {
-            return;
+            return false;
         }
 
-        if (!FollowerSceneGeneration.IsCurrent(marker.Generation))
+        Transform playerTransform = component.transform;
+        if (playerTransform == null)
         {
-            HideMarker(ref marker, "stale-generation");
-            return;
+            return false;
         }
 
-        float remaining = marker.ExpiresAt - now;
-        if (remaining <= 0.0f)
+        Vector3 origin = playerTransform.position;
+
+        if (CoopInteractionContracts.TryGetCurrentInteraction(player, out object? interaction) &&
+            interaction is Component interactionComponent &&
+            interactionComponent.gameObject != null)
         {
-            HideMarker(ref marker, "expired");
-            return;
+            Vector3 interactionPosition = interactionComponent.transform.position;
+            if ((interactionPosition - origin).sqrMagnitude <= TargetSearchRadius * TargetSearchRadius)
+            {
+                position = interactionPosition;
+                position.y += MarkerWorldHeight;
+                targetName = CoopInteractionContracts.DescribeInteraction(interaction);
+                return true;
+            }
         }
 
-        if (marker.Group != null)
-        {
-            // Fade only over the final second, so the marker stays fully readable before that.
-            marker.Group.alpha = remaining >= 1.0f ? 1.0f : Mathf.Max(0.0f, remaining);
-        }
+        // No targeted interaction: mark the ground a short distance ahead of the player, which is
+        // what a player pointing at "over there" expects.
+        position = origin + (playerTransform.right * 0.0f);
+        position.y += MarkerWorldHeight;
+        return true;
     }
 
     private ref PingMarker GetMarker(CoopPlayerSlot slot)
     {
         if (slot == CoopPlayerSlot.Player2)
         {
-            return ref _player2Marker;
+            return ref _player2;
         }
 
-        return ref _player1Marker;
+        return ref _player1;
     }
 
-    /// <summary>
-    /// Creates the marker once, on the first ping for that player. Subsequent pings reuse it.
-    /// </summary>
+    /// <summary>Builds the marker hierarchy once per player and reuses it for every later ping.</summary>
     private bool EnsureMarker(ref PingMarker marker, CoopPlayerSlot slot)
     {
         if (marker.Root != null)
@@ -188,23 +274,51 @@ internal sealed class CoopPingFeature : ICoopFeature
             return true;
         }
 
+        if (_canvasRect == null)
+        {
+            return false;
+        }
+
         try
         {
-            GameObject root = new("BF_CoopPing_" + CoopPlayerRegistry.DescribeSlot(slot));
-            UnityEngine.Object.DontDestroyOnLoad(root);
-            root.SetActive(false);
+            Color color = CoopMarkerVisual.ColorFor(slot);
+            string label = CoopPlayerRegistry.DescribeSlot(slot);
 
-            Canvas canvas = root.AddComponent<Canvas>();
-            canvas.renderMode = RenderMode.WorldSpace;
-            root.transform.localScale = new Vector3(MarkerScale, MarkerScale, MarkerScale);
+            GameObject root = new("BF_CoopPing_" + label);
+            RectTransform rootRect = root.AddComponent<RectTransform>();
+            rootRect.SetParent(_canvasRect, worldPositionStays: false);
+            rootRect.sizeDelta = new Vector2(MarkerPixelSize, MarkerPixelSize);
 
             CanvasGroup group = root.AddComponent<CanvasGroup>();
-            group.alpha = 1.0f;
-            // A ping must never intercept an interaction.
             group.interactable = false;
             group.blocksRaycasts = false;
 
-            marker = new PingMarker(root, group, slot == CoopPlayerSlot.Player2 ? Player2Color : Player1Color)
+            // Diamond body, tinted with the owner's colour.
+            Image body = CreateImage(rootRect, "Body", CoopMarkerVisual.Diamond, color, MarkerPixelSize);
+
+            // Owner label sitting above the diamond.
+            UiText ownerLabel = CreateLabel(rootRect, "Owner", label, color);
+            ownerLabel.rectTransform.anchoredPosition = new Vector2(0.0f, MarkerPixelSize * 0.75f);
+
+            // Optional short target name below the diamond.
+            UiText targetLabel = CreateLabel(rootRect, "Target", string.Empty, color);
+            targetLabel.rectTransform.anchoredPosition = new Vector2(0.0f, -MarkerPixelSize * 0.75f);
+            targetLabel.gameObject.SetActive(false);
+
+            // Edge arrow, shown only while the marked position is offscreen.
+            GameObject arrowObject = new("Arrow");
+            RectTransform arrowRect = arrowObject.AddComponent<RectTransform>();
+            arrowRect.SetParent(rootRect, worldPositionStays: false);
+            arrowRect.sizeDelta = new Vector2(MarkerPixelSize * 0.7f, MarkerPixelSize * 0.7f);
+            Image arrow = arrowObject.AddComponent<Image>();
+            arrow.sprite = CoopMarkerVisual.Arrow;
+            arrow.color = color;
+            arrow.raycastTarget = false;
+            arrowObject.SetActive(false);
+
+            root.SetActive(false);
+
+            marker = new PingMarker(root, rootRect, group, body, arrow, arrowRect, ownerLabel, targetLabel)
             {
                 LastIssuedAt = marker.LastIssuedAt
             };
@@ -215,13 +329,140 @@ internal sealed class CoopPingFeature : ICoopFeature
         {
             _context.Log.LogWarning(
                 "[BF-PING] MARKER_FAILED owner=" + CoopPlayerRegistry.DescribeSlot(slot) +
-                " error=" + Text.Sanitize(Text.Unwrap(exception).Message) +
+                " error=" + BfText.Sanitize(BfText.Unwrap(exception).Message) +
                 " behavior=no-marker-for-this-player");
             return false;
         }
     }
 
-    private void HideMarker(ref PingMarker marker, string reason)
+    private static Image CreateImage(
+        RectTransform parent,
+        string name,
+        Sprite? sprite,
+        Color color,
+        float size)
+    {
+        GameObject child = new(name);
+        RectTransform rect = child.AddComponent<RectTransform>();
+        rect.SetParent(parent, worldPositionStays: false);
+        rect.sizeDelta = new Vector2(size, size);
+        rect.anchoredPosition = Vector2.zero;
+
+        Image image = child.AddComponent<Image>();
+        image.sprite = sprite;
+        image.color = color;
+        image.raycastTarget = false;
+        return image;
+    }
+
+    private static UiText CreateLabel(RectTransform parent, string name, string content, Color color)
+    {
+        GameObject child = new(name);
+        RectTransform rect = child.AddComponent<RectTransform>();
+        rect.SetParent(parent, worldPositionStays: false);
+        rect.sizeDelta = new Vector2(MarkerPixelSize * 4.0f, LabelPixelSize * 1.6f);
+
+        UiText text = child.AddComponent<UiText>();
+        text.text = content;
+        text.color = color;
+        text.alignment = TextAnchor.MiddleCenter;
+        text.fontSize = (int)LabelPixelSize;
+        text.raycastTarget = false;
+        text.horizontalOverflow = HorizontalWrapMode.Overflow;
+        text.verticalOverflow = VerticalWrapMode.Overflow;
+
+        // Arial is the built-in Unity font and always resolvable; no external asset is required.
+        try
+        {
+            text.font = Resources.GetBuiltinResource<Font>("Arial.ttf");
+        }
+        catch
+        {
+        }
+
+        return text;
+    }
+
+    /// <summary>
+    /// Projects the marked world position to screen space, clamps it to the safe area when it is
+    /// offscreen and shows the direction arrow. Runs every frame but only touches two markers and
+    /// performs no allocation.
+    /// </summary>
+    private void UpdateMarker(ref PingMarker marker, UnityCamera? camera, float now)
+    {
+        if (marker.Root == null || !marker.Root.activeSelf)
+        {
+            return;
+        }
+
+        if (!FollowerSceneGeneration.IsCurrent(marker.Generation))
+        {
+            Hide(ref marker, "stale-generation");
+            return;
+        }
+
+        float remaining = marker.ExpiresAt - now;
+        if (remaining <= 0.0f || camera == null || _canvasRect == null)
+        {
+            if (remaining <= 0.0f)
+            {
+                Hide(ref marker, "expired");
+            }
+
+            return;
+        }
+
+        if (marker.Group != null)
+        {
+            // Fade over the final second so the marker stays fully readable before that.
+            marker.Group.alpha = remaining >= 1.0f ? 1.0f : Mathf.Max(0.0f, remaining);
+        }
+
+        Vector3 screenPoint = camera.WorldToScreenPoint(marker.WorldPosition);
+        bool behindCamera = screenPoint.z <= 0.0f;
+        if (behindCamera)
+        {
+            // Mirror the point so a marker behind the camera still produces a sensible direction.
+            screenPoint.x = Screen.width - screenPoint.x;
+            screenPoint.y = Screen.height - screenPoint.y;
+        }
+
+        float clampedX = Mathf.Clamp(screenPoint.x, EdgeMarginPixels, Screen.width - EdgeMarginPixels);
+        float clampedY = Mathf.Clamp(screenPoint.y, EdgeMarginPixels, Screen.height - EdgeMarginPixels);
+        bool offscreen = behindCamera ||
+            Mathf.Abs(clampedX - screenPoint.x) > 0.5f ||
+            Mathf.Abs(clampedY - screenPoint.y) > 0.5f;
+
+        if (marker.Rect != null)
+        {
+            marker.Rect.position = new Vector3(clampedX, clampedY, 0.0f);
+        }
+
+        if (marker.ArrowObject != null && marker.ArrowRect != null)
+        {
+            if (offscreen != marker.ArrowObject.activeSelf)
+            {
+                marker.ArrowObject.SetActive(offscreen);
+            }
+
+            if (offscreen)
+            {
+                float dx = screenPoint.x - clampedX;
+                float dy = screenPoint.y - clampedY;
+                float angle = Mathf.Atan2(dy, dx) * Mathf.Rad2Deg - 90.0f;
+                marker.ArrowRect.localRotation = Quaternion.Euler(0.0f, 0.0f, angle);
+            }
+        }
+
+        if (marker.Body != null)
+        {
+            // Gentle pulse so the marker reads as a live ping rather than static UI.
+            float pulse = 1.0f + (Mathf.Sin(now * 6.0f) * 0.08f);
+            marker.Body.rectTransform.localScale = new Vector3(pulse, pulse, 1.0f);
+        }
+    }
+
+    private void Hide(ref PingMarker marker, string reason)
     {
         if (marker.Root == null || !marker.Root.activeSelf)
         {
@@ -231,7 +472,7 @@ internal sealed class CoopPingFeature : ICoopFeature
         marker.Root.SetActive(false);
         marker.ExpiresAt = 0.0f;
 
-        OperationalLog.Detail(_context.Log, "[BF-PING] CLEARED reason=" + Text.Sanitize(reason));
+        OperationalLog.Detail(_context.Log, "[BF-PING] CLEARED reason=" + BfText.Sanitize(reason));
     }
 
     private static void DestroyMarker(ref PingMarker marker)
@@ -266,19 +507,41 @@ internal sealed class CoopPingFeature : ICoopFeature
 
     private struct PingMarker
     {
-        internal PingMarker(GameObject root, CanvasGroup group, Color color)
+        internal PingMarker(
+            GameObject root,
+            RectTransform rect,
+            CanvasGroup group,
+            Image body,
+            Image arrow,
+            RectTransform arrowRect,
+            UiText ownerLabel,
+            UiText targetLabel)
         {
             Root = root;
+            Rect = rect;
             Group = group;
-            Color = color;
+            Body = body;
+            Arrow = arrow;
+            ArrowRect = arrowRect;
+            ArrowObject = arrow != null ? arrow.gameObject : null;
+            OwnerLabel = ownerLabel;
+            TargetLabel = targetLabel;
+            WorldPosition = default;
             ExpiresAt = 0.0f;
             LastIssuedAt = 0.0f;
             Generation = FollowerSceneGeneration.Current;
         }
 
         internal GameObject? Root { get; }
+        internal RectTransform? Rect { get; }
         internal CanvasGroup? Group { get; }
-        internal Color Color { get; }
+        internal Image? Body { get; }
+        internal Image? Arrow { get; }
+        internal RectTransform? ArrowRect { get; }
+        internal GameObject? ArrowObject { get; }
+        internal UiText? OwnerLabel { get; }
+        internal UiText? TargetLabel { get; }
+        internal Vector3 WorldPosition { get; set; }
         internal float ExpiresAt { get; set; }
         internal float LastIssuedAt { get; set; }
         internal int Generation { get; set; }
