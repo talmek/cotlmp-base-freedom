@@ -1,8 +1,8 @@
 # Transições de área aprimoradas
 
-`[Area Transitions]` · log `BF-FOLLOWER-TRANSITION` · **PARCIAL**
+`[Area Transitions]` · log `BF-FOLLOWER-TRANSITION` · **parcial**
 
-## Já implementado (0.14.0 + 0.15.0)
+## Fronteira de transição
 
 `Followers/FollowerSceneTransitionController.cs` prefixa `MMTransition.Show`/`Play` — o último ponto
 em que os objetos stock da cena que sai ainda são válidos — e usa
@@ -17,10 +17,32 @@ Na transição:
 5. reseta o navegador (`NavigatorOwnershipCoordinator.ResetForSceneTransition`);
 6. avança a geração de cena, tornando inerte qualquer callback atrasado.
 
-Na 0.15.0, `BaseFreedomRuntimeContext.ReleaseForSceneTransition` propaga a fronteira para todos os
-módulos da expansão: reservas da geração anterior são liberadas, o registry de jogadores é
-reiniciado e cada módulo limpa seu próprio estado (o ping esconde os marcadores, a câmera zera as
-observações, a recuperação descarta as condições pendentes).
+## Propagação para os módulos da expansão
+
+`BaseFreedomRuntimeContext.ReleaseForSceneTransition` leva a fronteira a todos os módulos, nesta
+ordem — os módulos primeiro, para que a limpeza geral não arranque nada de baixo de um registro que
+ainda se considera ativo:
+
+```text
+features encerram o próprio estado
+→ GlobalSurfaces.ReleaseAll
+→ Reservations.ReleaseAllForTransition
+→ Players.Reset
+→ generation advance
+```
+
+O que cada módulo faz na fronteira:
+
+| Módulo | Na transição |
+| --- | --- |
+| Construção | encerra a operação com `SceneTransition` (restaura move não confirmado), libera tokens de timescale, zera escopos de callback e de abertura de catálogo, limpa o árbitro de cancelamento |
+| Trabalhos | fecha **todas** as execuções pela API normal (`EXECUTIONS_CLEARED`), limpa menu owners e o cache de canvas por cena; a nova geração começa com zero execuções |
+| Ownership | destrói badges, publicações duráveis, busy hints, markers e o canvas de mundo — ids de instância são reciclados |
+| Ping | esconde os marcadores |
+| Câmera | zera observações e o cache de física por jogador |
+| Recovery | descarta as condições pendentes |
+
+Nenhuma referência Unity da cena anterior permanece até o próximo `Tick`.
 
 ## Ainda não implementado
 
@@ -29,9 +51,8 @@ observações, a recuperação descarta as condições pendentes).
   que não foi feito.
 - **`TransitionGraceSeconds`.** A configuração existe e o padrão `0` mantém o comportamento stock
   imediato. A janela de espera não está implementada.
-- **Rebind explícito de prompts e cursores.** Depende dos módulos 3 e 4, que não existem.
 
-## Pendente de teste real
+## Pendente de runtime
 
 O cenário que originou tudo isto — abrir a roda na base, o outro jogador entrar na igreja, sair, e
-o seguidor continuar livre — nunca foi executado.
+o seguidor continuar livre — nunca foi executado com dois jogadores.

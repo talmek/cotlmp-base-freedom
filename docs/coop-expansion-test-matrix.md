@@ -1,4 +1,4 @@
-# Matriz de teste — expansão cooperativa 0.19.1
+# Matriz de teste — expansão cooperativa 0.19.2
 
 Dois jogadores locais, Player 1 e Player 2. Nada nesta matriz foi executado.
 
@@ -8,9 +8,9 @@ Antes de começar, habilite os módulos:
 .\tools\configure-coop-expansion.ps1 -GamePath "C:\Games\Instalados\Cult of the Lamb" -EnableAll
 ```
 
-Módulos implementados nesta build: **Recovery**, **Coop Ping**, **Smart Camera**, **Coop Prompts**,
-**Ownership Indicators**, **Independent Base Work** e **Coop Building**. Todos continuam desligados
-por padrão; nenhum foi validado em sessão real.
+Módulos implementados nesta build: **Coop Prompts**, **Ownership Indicators**, **Independent Base
+Work**, **Coop Building**, **Coop Ping**, **Smart Camera** e **Recovery**. Transições aprimoradas
+seguem parciais. Todos continuam desligados por padrão; nenhum foi validado em sessão real.
 
 ---
 
@@ -35,7 +35,7 @@ Estes precisam passar antes de qualquer coisa nova ser avaliada.
 
 | # | Cenário | Esperado |
 |---|---|---|
-| I1 | Startup com `-EnableAll` | `[BF-COOP] EXPANSION_STARTED active=BF-PING,BF-CAMERA,BF-RECOVERY players=2` |
+| I1 | Startup com `-EnableAll` | `[BF-COOP] EXPANSION_STARTED` listando os sete módulos: `BF-PROMPT,BF-OWNER,BF-WORK,BF-BUILD,BF-PING,BF-CAMERA,BF-RECOVERY players=2` |
 | I2 | Startup sem habilitar nada | `[BF-COOP] EXPANSION_IDLE features=0` |
 | I3 | Startup com um módulo cujo contrato falta | Só aquele módulo loga `START_FAILED`; os outros iniciam |
 | I4 | Entrar na igreja e voltar | `players=2` volta a ser reportado; registry reassociou os dois objetos |
@@ -61,8 +61,12 @@ Estes precisam passar antes de qualquer coisa nova ser avaliada.
 | P4 | Esperar `PingDurationSeconds` | Fade no último segundo e desaparecimento |
 | P5 | Pingar e trocar de cena | Marcador some; não aponta para a cena antiga |
 | P6 | Pingar e tentar interagir sob o marcador | Interação normal — o ping não bloqueia raycast |
-| P7 | Verificar escala do marcador | Legível; ajustar `MarkerScale` se não estiver |
-| P8 | Verificar colisão de `F6`/`F7` com input stock | Nenhuma ação inesperada do jogo |
+| P7 | Pingar mirando um seguidor ou construção | Marcador no alvo, com o nome curto dele no rótulo inferior |
+| P8 | Pingar sem mirar nada | Marcador à frente do jogador, em ponto validado; rótulo do alvo oculto |
+| P9 | Pingar e virar a câmera para longe | Seta de borda apontando para o ping |
+| P10 | Pingar sem posição resolvível | `[BF-PING] SKIPPED`; nenhum marcador arbitrário |
+| P11 | Verificar escala do marcador | Legível; ajustar `MarkerScale` se não estiver |
+| P12 | Verificar colisão de `F6`/`F7` com input stock | Nenhuma ação inesperada do jogo |
 
 ## Prioridade 5 — câmera
 
@@ -73,8 +77,11 @@ Estes precisam passar antes de qualquer coisa nova ser avaliada.
 | M3 | Voltar para a tela | Novo log de borda, respeitando o cooldown |
 | M4 | Durante transição de cena | Nenhum log de câmera (gate ativo) |
 | M5 | Durante `Read Thoughts` (modal global) | Nenhum log de câmera (gate ativo) |
-| M6 | Com `SoftLeashEnabled=true` | `CORRECTION_SKIPPED reason=not-implemented` — comportamento esperado nesta build |
-| M7 | Zoom dinâmico | `DYNAMIC_ZOOM` inalterado em relação à 0.14.0 |
+| M6 | `OffscreenIndicatorsEnabled=true`, parceiro fora da tela | Seta na borda apontando para ele |
+| M7 | `SoftLeashEnabled=true`, afastar-se do parceiro | `SOFT_LEASH` com amortecimento crescente; andar de volta e lateral continuam livres |
+| M8 | `RecoveryTeleportEnabled=true`, par irrecuperável além do timeout | Teleporte só para destino validado; a posição exata do parceiro nunca é aceita |
+| M9 | Layers de chão/bloqueio ausentes na build | `TELEPORT_LAYERS` no log e **nenhum** teleporte |
+| M10 | Zoom dinâmico | `DYNAMIC_ZOOM` inalterado em relação à 0.14.0 |
 
 ## Prioridade 6 — longa duração
 
@@ -131,26 +138,6 @@ Estes precisam passar antes de qualquer coisa nova ser avaliada.
 | O4 | Alvo destruído durante a publicação | Marcador some, sem erro |
 | O5 | Trocar de cena com publicações ativas | Nenhum badge/marcador atravessa |
 
-## Exportar diagnóstico
-
-Com o jogo fechado:
-
-```powershell
-.\tools\export-interaction-diagnostics.ps1 -GamePath "C:\Games\Instalados\Cult of the Lamb"
-```
-
-O export agora abre com um resumo de sessão (módulos ativos, jogadores detectados, geração de cena,
-transições, recuperações, pings, reservas, estado da câmera) derivado das linhas já coletadas, sem
-varredura ao vivo.
-
-## Marcadores a procurar
-
-Positivos: `EXPANSION_STARTED`, `PLAYERS_BOUND`, `PING PLACED`, `OFFSCREEN`, `SESSION_ABORT`,
-`COMPLETE generation=`.
-
-Negativos: `START_FAILED`, `TICK_FAILED`, `SCENE_RELEASE_FAILED`, `MARKER_FAILED`,
-`RESERVATION_FAILED`, `RECOVERY_FAILED`, `OWNER_SCOPE_FAILED`, `NullReferenceException`.
-
 ## Prioridade 10 — correções da 0.19.1
 
 | # | Cenário | Esperado |
@@ -166,3 +153,36 @@ Negativos: `START_FAILED`, `TICK_FAILED`, `SCENE_RELEASE_FAILED`, `MARKER_FAILED
 | X9 | Mesmo jogador reentra num trabalho durável já em andamento | `DUPLICATE_EXECUTION_REFUSED`; a execução original continua |
 | X10 | Badge com o jogo em resolução diferente da nativa | Badge no canto do overlay, inteiro na tela |
 | X11 | Alvo de marcador perto da borda da tela | Marcador permanece inteiramente visível |
+
+## Prioridade 11 — cancelamento unificado (0.19.2)
+
+| # | Cenário | Esperado |
+|---|---|---|
+| Y1 | Preview ativo, cancelar uma vez | Volta ao catálogo; a sessão **continua aberta**; uma janela só |
+| Y2 | Repetir Y1 e observar o log | `CANCEL_DUPLICATE_SUPPRESSED` no segundo sinal da mesma cadeia |
+| Y3 | Já no catálogo, cancelar | `endReason=CatalogClosed`; catálogo fecha e a sessão encerra |
+| Y4 | Y1 seguido de Y3 | Duas ações do jogador, dois resultados distintos |
+| Y5 | Cancelar um move não confirmado | Pose, rotação e visibilidade restauradas, e volta ao catálogo |
+| Y6 | Cancelar com `UnifiedBuildEditMode=false` | Preview cancelado e sessão encerrada, como antes |
+
+## Exportar diagnóstico
+
+Com o jogo fechado:
+
+```powershell
+.\tools\export-interaction-diagnostics.ps1 -GamePath "C:\Games\Instalados\Cult of the Lamb"
+```
+
+O export agora abre com um resumo de sessão (módulos ativos, jogadores detectados, geração de cena,
+transições, recuperações, pings, reservas, estado da câmera) derivado das linhas já coletadas, sem
+varredura ao vivo.
+
+## Marcadores a procurar
+
+Positivos: `EXPANSION_STARTED`, `PLAYERS_BOUND`, `PING PLACED`, `OFFSCREEN`, `SESSION_ABORT`,
+`MENU_BOUND`, `MOVE_BEGIN`, `CATALOG_REOPENED`, `CANCEL_DUPLICATE_SUPPRESSED`,
+`EXECUTIONS_CLEARED`, `COMPLETE generation=`.
+
+Negativos: `START_FAILED`, `TICK_FAILED`, `SCENE_RELEASE_FAILED`, `MARKER_FAILED`,
+`RESERVATION_FAILED`, `RECOVERY_FAILED`, `OWNER_SCOPE_FAILED`, `MENU_UNATTRIBUTED`,
+`MOVE_OWNER_UNRESOLVED`, `EXECUTION_TIMEOUT`, `CURSOR_UNTRACKED`, `NullReferenceException`.

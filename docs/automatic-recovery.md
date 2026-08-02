@@ -38,8 +38,10 @@ mod, que é a razão de o risco ser baixo.
    adapter, `UntilMenuClose`/`UntilCallback` sem menu além da janela, menu já fechado ainda
    associado, menu pertencente ao outro jogador, superfície de outro owner, execução sem reserva, ou
    registro de menu órfão.
-6. `CoopOwnershipInvalid` — publicação com alvo destruído, publicação de geração antiga, badge sem
-   UI viva, marcador de mundo sem publicação.
+6. `CoopOwnershipInvalid` — as duas camadas são validadas **separadamente**: publicação **durável**
+   com alvo destruído ou de geração antiga (uma publicação durável não tem prazo, então tempo não
+   entra nesse teste), *busy hint* expirado, morto ou de geração antiga, badge sem UI viva, e
+   marcador de mundo sem nenhuma das duas camadas por trás.
 
 Cada condição precisa se manter por `RecoveryInvalidStateTimeoutSeconds` (padrão 3 s). Uma condição
 que se resolve sozinha é esquecida — é isso que impede tratar animação longa ou interação lenta
@@ -65,11 +67,15 @@ Ordem: os módulos liberam o próprio estado **primeiro**, e só depois vêm a l
 superfícies e reservas — assim nada é arrancado de baixo de um registro que ainda se considera ativo.
 
 Libera: operação de placement inválida, move não confirmado (restaurando pose, rotação e
-`activeSelf`), execuções, superfícies, reservas, publicações inválidas, tokens de timescale órfãos e
-selectable inutilizável.
+`activeSelf`), execuções, superfícies, reservas, publicações duráveis inválidas, busy hints
+expirados, tokens de timescale órfãos e selectable inutilizável.
 
 Não faz: cancelar construção **confirmada**, restaurar prédio já confirmado, fechar menu saudável,
-cancelar quest, alterar save, teleportar.
+apagar o indicador de uma ação ainda em andamento, cancelar quest, alterar save, teleportar.
+
+Um cursor stock ocupado sem operação cooperativa é **reportado**, não limpo: limpá-lo cancelaria um
+posicionamento que o jogador pode estar concluindo. O que desbloqueia o outro jogador é a liberação
+da superfície.
 
 ## Custo
 
