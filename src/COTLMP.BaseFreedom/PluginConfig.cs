@@ -192,7 +192,7 @@ internal sealed class PluginConfig
 
             config.Bind("Independent Prompts", "Enabled", false, "Mantém um alvo e um prompt de interação por jogador, em vez de um prompt global que um jogador substitui do outro. EXPERIMENTAL."),
 
-            config.Bind("Coop Building", "Enabled", false, "Permite que os dois jogadores usem o modo de construção com cursores independentes. Custos, validações de posicionamento e save permanecem stock. EXPERIMENTAL."),
+            config.Bind("Coop Building", "Enabled", false, "Dois catálogos independentes, um por jogador, mesmo no mesmo Build sign. O cursor de posicionamento é singleton no jogo e continua serializado: apenas um jogador posiciona ou move por vez. Custos, validações de posicionamento, confirmação e save permanecem stock. EXPERIMENTAL."),
             config.Bind("Coop Building", "UnifiedBuildEditMode", true, "Permite alternar entre catálogo e seleção de construções existentes sem sair e reentrar no modo."),
 
             config.Bind("Independent Base Work", "Enabled", false, "Torna trabalhos rotineiros da base (colheita, limpeza, coleta, estações) locais ao jogador que os iniciou, com reserva por objeto. EXPERIMENTAL."),

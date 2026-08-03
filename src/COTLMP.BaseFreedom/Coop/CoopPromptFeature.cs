@@ -257,9 +257,14 @@ internal sealed class CoopPromptFeature : ICoopFeature
 
         active._completions++;
 
-        // Restore the navigator before anything else, so a failure below cannot leave this player
-        // owning input they no longer have an interaction for.
-        NavigatorOwnershipCoordinator.RestoreScope(__state.NavigatorScope);
+        // The navigator owner is NOT restored here. The stock body assigns it itself
+        // (AllowInputOnlyFromPlayer = playerFarming) and leaves it assigned, and with two players it
+        // then defers OnInteract by 0.05 s through GameManager.WaitForSeconds. Restoring on the
+        // return of Interact handed input back to the other player before the interaction had even
+        // started, so every menu and placement cursor it opened was driven by the wrong controller —
+        // the 0.19.5 session showed exactly that, with the indicator naming one player and the
+        // input answering to the other.
+        NavigatorOwnershipCoordinator.CommitScope(__state.NavigatorScope);
 
         // The stock body has run. Clearing the shared static lets the other player interact on the
         // very next frame instead of waiting out a lockout they never triggered.

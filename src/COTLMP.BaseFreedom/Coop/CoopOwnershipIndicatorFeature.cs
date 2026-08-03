@@ -82,7 +82,7 @@ internal sealed class CoopOwnershipIndicatorFeature : ICoopFeature
         _started = true;
 
         _context.Log.LogInfo(
-            "[BF-OWNER] STARTED sources=follower-wheels,planting-selectors,builder-cursors " +
+            "[BF-OWNER] STARTED sources=follower-wheels,planting-selectors,build-catalogs " +
             "label=" + BfText.Bool(_context.Config.OwnershipShowPlayerLabel.Value) +
             " outline=" + BfText.Bool(_context.Config.OwnershipShowOwnerOutline.Value) +
             " anchor=adaptive pooling=per-instance raycast=off");

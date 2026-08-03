@@ -830,6 +830,7 @@ internal sealed class CoopBuildingFeature : ICoopFeature
             "[BF-BUILD] SESSION_BEGIN owner=" + CoopPlayerRegistry.DescribeSlot(slot) +
             " region=" + UnityLiveness.Describe(__instance) +
             " context=" + active._openContextIds.ToString(CultureInfo.InvariantCulture) +
+            " inputOwner=" + active.DescribeInputOwner() +
             " mode=OpeningCatalog");
 
         __state = new BuildCallState(regionId, slot);
@@ -880,8 +881,7 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         BuilderMenuOpenContext? context = BuilderMenuCreationScope.Current;
         if (context == null || context.IsStale)
         {
-            OperationalLog.Detail(
-                _context.Log,
+            _context.Log.LogWarning(
                 "[BF-BUILD] MENU_UNATTRIBUTED reason=" +
                 (context == null ? "no-open-context" : "stale-open-context") +
                 " behavior=menu-left-unbound");
@@ -892,8 +892,7 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         BuilderSessionKey key = new(regionId, context.Slot);
         if (!_sessions.TryGetValue(key, out BuilderSession session))
         {
-            OperationalLog.Detail(
-                _context.Log,
+            _context.Log.LogWarning(
                 "[BF-BUILD] MENU_UNATTRIBUTED reason=session-gone owner=" +
                 CoopPlayerRegistry.DescribeSlot(context.Slot) +
                 " behavior=menu-left-unbound");
@@ -908,11 +907,17 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         EnterTimeScaleToken(menuId, menu, session.Slot);
         PublishUiOwnership(menu, session.Slot, "build-menu");
 
-        OperationalLog.Detail(
-            _context.Log,
+        // The catalogue reads its input from the single UINavigatorNew.AllowInputOnlyFromPlayer, so
+        // the window is only really this player's if the navigator says so too. Asserting it here
+        // is what stops the indicator naming one player while the other drives the menu.
+        bool inputAsserted = NavigatorOwnershipCoordinator.AssertOwner(session.Owner);
+
+        _context.Log.LogInfo(
             "[BF-BUILD] MENU_BOUND owner=" + CoopPlayerRegistry.DescribeSlot(session.Slot) +
             " context=" + context.ContextId.ToString(CultureInfo.InvariantCulture) +
             " menu=" + UnityLiveness.Describe(menu) +
+            " inputOwner=" + DescribeInputOwner() +
+            " asserted=" + BfText.Bool(inputAsserted) +
             " resolution=coroutine-context");
     }
 
@@ -1348,7 +1353,37 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         };
 
         _operation = operation;
+
+        // PlacementRegion's placement loop reads its buttons through
+        // InputManager.Gameplay.Get...(UINavigatorNew.Instance.AllowInputOnlyFromPlayer), so the
+        // cursor only answers to this player if the navigator names them. This is what let the
+        // owner open the catalogue and then be unable to move the preview.
+        bool inputAsserted = NavigatorOwnershipCoordinator.AssertOwner(owner);
+
+        _context.Log.LogInfo(
+            "[BF-BUILD] CURSOR_CLAIMED id=" +
+            operation.OperationId.ToString(CultureInfo.InvariantCulture) +
+            " owner=" + CoopPlayerRegistry.DescribeSlot(slot) +
+            " kind=" + (movedStructure != null ? "move" : "place") +
+            " inputOwner=" + DescribeInputOwner() +
+            " asserted=" + BfText.Bool(inputAsserted));
+
         return true;
+    }
+
+    /// <summary>Player the singleton navigator currently routes UI and cursor input to.</summary>
+    private string DescribeInputOwner()
+    {
+        object? owner = NavigatorOwnershipCoordinator.CurrentInputOwner();
+        if (owner == null)
+        {
+            return "none";
+        }
+
+        CoopPlayerSlot slot = _context.Players.ResolveSlot(owner);
+        return slot != CoopPlayerSlot.None
+            ? CoopPlayerRegistry.DescribeSlot(slot)
+            : UnityLiveness.Describe(owner);
     }
 
     /// <summary>
@@ -1603,10 +1638,15 @@ internal sealed class CoopBuildingFeature : ICoopFeature
 
         RemoveOwnership(session.Region);
 
-        OperationalLog.Detail(
-            _context.Log,
+        // Not verbose-gated: the 0.19.5 log had SESSION_BEGIN lines and no way at all to tell
+        // whether a session had ended, which is precisely what the reported hand-over needed.
+        _context.Log.LogInfo(
             "[BF-BUILD] SESSION_END owner=" + CoopPlayerRegistry.DescribeSlot(session.Slot) +
-            " reason=" + BfText.Sanitize(reason));
+            " reason=" + BfText.Sanitize(reason) +
+            " sessionsLeft=" + _sessions.Count.ToString(CultureInfo.InvariantCulture) +
+            " menusLeft=" + _menuToSession.Count.ToString(CultureInfo.InvariantCulture) +
+            " tokensLeft=" + _timeScaleTokens.Count.ToString(CultureInfo.InvariantCulture) +
+            " inputOwner=" + DescribeInputOwner());
     }
 
     // ---- timescale tokens ---------------------------------------------------------------------

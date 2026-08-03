@@ -25,6 +25,38 @@ Por isso o módulo separa duas fases:
 | Catálogo aberto, navegando | instância de menu por jogador | paralela |
 | Posicionar / mover | `PlacementRegion.Instance` | serializada |
 
+## Quem recebe o input
+
+`UINavigatorNew` é **singleton** e tem um único `AllowInputOnlyFromPlayer`. É dele que saem:
+
+- a navegação do catálogo (`UIBuildMenuController.Update` lê
+  `InputManager.UI.GetEditBuildingsButtonDown(UINavigatorNew.Instance.AllowInputOnlyFromPlayer)`);
+- o loop de posicionamento do `PlacementRegion`
+  (`InputManager.Gameplay.GetPlaceMoveUpgradeButtonDown(UINavigatorNew.Instance.AllowInputOnlyFromPlayer)`).
+
+O stock atribui esse dono no início de `Interactor.Interact` e **deixa atribuído**:
+
+```csharp
+MonoSingleton<UINavigatorNew>.Instance.AllowInputOnlyFromPlayer = playerFarming;
+if (PlayerFarming.playersCount <= 1) { interaction.OnInteract(state); return; }
+GameManager.GetInstance().WaitForSeconds(0.05f, delegate { ... interaction.OnInteract(state); });
+```
+
+Com dois jogadores o corpo retorna imediatamente e `OnInteract` roda **0,05 s depois**. Restaurar o
+dono no finalizer de `Interact` devolvia o input ao outro jogador antes de a interação começar — e
+todo menu ou cursor aberto depois obedecia ao controle errado. Por isso o escopo do navegador é
+**commitado**, não restaurado, nesse ponto (`NavigatorOwnershipCoordinator.CommitScope`).
+
+Além disso, o módulo **reafirma** o dono nos dois momentos em que o input é consumido:
+
+| Momento | Log |
+| --- | --- |
+| catálogo vinculado à sessão | `MENU_BOUND … inputOwner= asserted=` |
+| cursor singleton reivindicado | `CURSOR_CLAIMED … inputOwner= asserted=` |
+| sessão encerrada | `SESSION_END … sessionsLeft= menusLeft= tokensLeft= inputOwner=` |
+
+Se o indicador visual e o `inputOwner` divergirem, o log mostra exatamente onde.
+
 ## Serialização do cursor
 
 Tanto a construção nova quanto a movimentação adquirem `CoopGlobalSurface.BuildCatalog` **antes** de

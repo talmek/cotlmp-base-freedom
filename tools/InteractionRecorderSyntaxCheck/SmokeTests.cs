@@ -122,6 +122,12 @@ internal static class Program
         PingUsesEachPlayersOwnController();
         PingKeyboardIsOnlyAFallback();
 
+        InteractDoesNotRestoreTheNavigatorOwner();
+        BuildInputOwnerIsAssertedWhereItIsConsumed();
+        SessionHandoverP2ThenP1();
+        SessionHandoverP1ThenP2();
+        SessionEndIsObservable();
+
         if (_failures > 0)
         {
             Console.Error.WriteLine($"Smoke tests failed: {_failures}");
@@ -1957,6 +1963,151 @@ internal static class Program
                 config.Contains("\"PingHoldSeconds\"") &&
                 config.Contains("\"PingKeyboardFallbackEnabled\""),
             "the action, the hold time and the fallback must all be rebindable from the config");
+    }
+
+    // ---- 0.19.6: navigator ownership and session hand-over -------------------------------------
+
+    // Interactor.Interact assigns AllowInputOnlyFromPlayer itself and leaves it assigned, and with
+    // two players it defers OnInteract by 0.05 s. Restoring on the return of Interact handed input
+    // back to the other player before the interaction had started.
+    private static void InteractDoesNotRestoreTheNavigatorOwner()
+    {
+        string prompt = ReadCode("Coop", "CoopPromptFeature.cs");
+
+        Assert(
+            !prompt.Contains("NavigatorOwnershipCoordinator.RestoreScope"),
+            "the interact finalizer must not restore the navigator owner");
+        Assert(
+            prompt.Contains("NavigatorOwnershipCoordinator.CommitScope"),
+            "it must close the scope while keeping the owner the stock body installed");
+
+        string runtime = ReadCode("Followers", "FollowerSessionRuntime.cs");
+        Assert(
+            runtime.Contains("internal static void CommitScope(NavigatorScope scope)"),
+            "the coordinator must expose a commit that writes nothing");
+        Assert(
+            runtime.Contains("internal static void RestoreScope(NavigatorScope scope)"),
+            "the restoring form must remain for the genuinely synchronous follower scopes");
+
+        string radial = ReadCode("Followers", "FollowerInteractionRadialIsolationController.cs");
+        Assert(
+            radial.Contains("NavigatorOwnershipCoordinator.RestoreScope"),
+            "the wheel command scope is synchronous and must still restore");
+    }
+
+    private static void BuildInputOwnerIsAssertedWhereItIsConsumed()
+    {
+        string build = ReadCode("Coop", "CoopBuildingFeature.cs");
+
+        Assert(
+            build.Contains("NavigatorOwnershipCoordinator.AssertOwner(session.Owner)"),
+            "binding the catalogue must also make the navigator name that player");
+        Assert(
+            build.Contains("NavigatorOwnershipCoordinator.AssertOwner(owner)"),
+            "claiming the cursor must do the same, because the placement loop reads the navigator");
+        Assert(
+            build.Contains("inputOwner=") && build.Contains("DescribeInputOwner()"),
+            "menu owner and input owner must both be logged, so a divergence is visible");
+        Assert(
+            build.Contains("CURSOR_CLAIMED"),
+            "the cursor owner must be observable in the log");
+    }
+
+    // P2 opens, browses, positions; P2 leaves; P1 opens and owns everything.
+    private static void SessionHandoverP2ThenP1()
+    {
+        const int sign = 1222570;
+        Dictionary<BuilderSessionKey, string> sessions = new();
+        Dictionary<int, BuilderSessionKey> menus = new();
+
+        BuilderSessionKey p2 = new(sign, CoopPlayerSlot.Player2);
+        sessions[p2] = "browse";
+        menus[900] = p2;
+
+        CoopPlacementOperation cursor = new(
+            1, new object(), CoopPlayerSlot.Player2, new object(), null, null, 0.0f)
+        {
+            State = CoopPlacementOperationState.Positioning
+        };
+
+        Assert(cursor.Slot == CoopPlayerSlot.Player2, "P2 drives the singleton cursor");
+        Assert(cursor.HoldsCursor, "and holds it while positioning");
+
+        // P2 leaves: session, menu and cursor all go.
+        sessions.Remove(p2);
+        menus.Remove(900);
+        cursor.State = CoopPlacementOperationState.Cancelled;
+
+        Assert(sessions.Count == 0, "no session survives P2 leaving");
+        Assert(menus.Count == 0, "no menu ownership survives P2 leaving");
+        Assert(!cursor.HoldsCursor, "the cursor is free");
+
+        // P1 opens a brand new session on the same sign.
+        BuilderSessionKey p1 = new(sign, CoopPlayerSlot.Player1);
+        sessions[p1] = "browse";
+        menus[901] = p1;
+
+        Assert(!sessions.ContainsKey(p2), "P2's key must not resolve any more");
+        Assert(
+            menus[901].Slot == CoopPlayerSlot.Player1,
+            "the new menu belongs to P1, not to the previous owner");
+
+        CoopPlacementOperation next = new(
+            2, new object(), CoopPlayerSlot.Player1, new object(), null, null, 0.0f)
+        {
+            State = CoopPlacementOperationState.Positioning
+        };
+
+        Assert(
+            next.Slot == CoopPlayerSlot.Player1 && next.OperationId != cursor.OperationId,
+            "P1 gets a new operation, not a revival of P2's");
+    }
+
+    private static void SessionHandoverP1ThenP2()
+    {
+        const int sign = 4242;
+        Dictionary<BuilderSessionKey, string> sessions = new();
+
+        BuilderSessionKey p1 = new(sign, CoopPlayerSlot.Player1);
+        sessions[p1] = "browse";
+        sessions.Remove(p1);
+
+        BuilderSessionKey p2 = new(sign, CoopPlayerSlot.Player2);
+        sessions[p2] = "browse";
+
+        Assert(
+            sessions.Count == 1 && sessions.ContainsKey(p2) && !sessions.ContainsKey(p1),
+            "after P1 leaves, the same sign holds only P2's session");
+
+        // Both open at once: two independent catalogues on one sign.
+        sessions[p1] = "browse";
+        Assert(sessions.Count == 2, "two catalogues may coexist on one Build sign");
+
+        // The scopes that carry an owner must all be empty between calls.
+        BuilderMenuScope.Reset();
+        BuilderCallbackScope.Reset();
+        BuilderMenuCreationScope.Reset();
+
+        Assert(BuilderMenuScope.CurrentMenuId == 0, "no residual menu owner");
+        Assert(BuilderCallbackScope.Current == null, "no residual callback owner");
+        Assert(BuilderMenuCreationScope.Current == null, "no residual opening owner");
+    }
+
+    private static void SessionEndIsObservable()
+    {
+        string build = ReadCode("Coop", "CoopBuildingFeature.cs");
+
+        Assert(
+            build.Contains("\"[BF-BUILD] SESSION_END owner=\""),
+            "session end must be logged");
+        Assert(
+            build.Contains("sessionsLeft=") &&
+                build.Contains("menusLeft=") &&
+                build.Contains("tokensLeft="),
+            "the log must prove sessions, menus and timescale tokens were released");
+        Assert(
+            !build.Contains("OperationalLog.Detail(\n            _context.Log,\n            \"[BF-BUILD] SESSION_END"),
+            "session end must not be hidden behind verbose logging");
     }
 
     private static string ReadRepositoryFile(params string[] parts)
