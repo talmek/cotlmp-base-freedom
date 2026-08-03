@@ -59,15 +59,16 @@ internal sealed class CoopBuildingFeature : ICoopFeature
     private readonly BaseFreedomRuntimeContext _context;
 
     /// <summary>Builder sessions keyed by the interaction region they were opened from.</summary>
-    private readonly Dictionary<int, BuilderSession> _sessions = new(2);
+    private readonly Dictionary<BuilderSessionKey, BuilderSession> _sessions = new(2);
 
     /// <summary>Menu instance id to session, so a stock callback resolves its real owner.</summary>
-    private readonly Dictionary<int, int> _menuToSession = new(2);
+    private readonly Dictionary<int, BuilderSessionKey> _menuToSession = new(2);
 
     /// <summary>Timescale scope per menu instance, so two menus hold two independent tokens.</summary>
     private readonly Dictionary<int, TimeScaleToken> _timeScaleTokens = new(2);
 
     private readonly List<int> _staleBuffer = new(4);
+    private readonly List<BuilderSessionKey> _sessionKeyBuffer = new(4);
 
     private CoopPlacementOperation? _operation;
     private Delegate? _placedHandler;
@@ -226,7 +227,7 @@ internal sealed class CoopBuildingFeature : ICoopFeature
 
         _staleBuffer.Clear();
 
-        foreach (KeyValuePair<int, BuilderSession> pair in _sessions)
+        foreach (KeyValuePair<BuilderSessionKey, BuilderSession> pair in _sessions)
         {
             BuilderSession session = pair.Value;
 
@@ -234,22 +235,20 @@ internal sealed class CoopBuildingFeature : ICoopFeature
                 !UnityLiveness.IsAlive(session.Region) ||
                 !UnityLiveness.IsAlive(session.Owner))
             {
-                _staleBuffer.Add(pair.Key);
+                _sessionKeyBuffer.Add(pair.Key);
                 continue;
             }
 
-            _context.Reservations.Refresh(
-                session.Region,
-                session.Slot,
-                CoopReservationKind.PlaceBuilding);
+            // The region itself is never reserved, so there is nothing to refresh here: two players
+            // may hold a catalogue on the same Build sign at the same time.
         }
 
-        for (int index = 0; index < _staleBuffer.Count; index++)
+        for (int index = 0; index < _sessionKeyBuffer.Count; index++)
         {
-            EndSession(_staleBuffer[index], "stale");
+            EndSession(_sessionKeyBuffer[index], "stale");
         }
 
-        _staleBuffer.Clear();
+        _sessionKeyBuffer.Clear();
     }
 
     // ---- patching ---------------------------------------------------------------------------
@@ -445,6 +444,65 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         {
             Patch(hide, null, nameof(MenuHiddenFinalizer));
         }
+
+        // The two callbacks the window raises. Scoping them is what lets a stock callback on the
+        // shared Interaction_PlacementRegion be attributed to the catalogue that fired it.
+        MethodInfo? chosen = menuType.GetMethod("ChosenBuilding", InstanceFlags);
+        if (chosen != null)
+        {
+            Patch(chosen, nameof(MenuCallbackPrefix), nameof(MenuCallbackFinalizer));
+            _menuCallbackScoped = true;
+        }
+
+        MethodInfo? cancelInput = menuType.GetMethod(
+            "OnCancelButtonInput",
+            InstanceFlags,
+            binder: null,
+            types: Type.EmptyTypes,
+            modifiers: null);
+
+        if (cancelInput != null)
+        {
+            Patch(cancelInput, nameof(MenuCallbackPrefix), nameof(MenuCallbackFinalizer));
+        }
+
+        if (!_menuCallbackScoped)
+        {
+            _context.Log.LogWarning(
+                "[BF-BUILD] MENU_CALLBACK_UNSCOPED reason=chosen-building-missing " +
+                "behavior=single-catalog-per-sign");
+        }
+    }
+
+    private static bool MenuCallbackPrefix(object __instance, out BuildCallState __state)
+    {
+        __state = BuildCallState.Inactive;
+
+        CoopBuildingFeature? active = _active;
+        if (active == null || !active._started)
+        {
+            return true;
+        }
+
+        int menuId = UnityLiveness.GetObjectId(__instance);
+        if (menuId == 0 || !active._menuToSession.ContainsKey(menuId))
+        {
+            return true;
+        }
+
+        BuilderMenuScope.Enter(menuId);
+        __state = new BuildCallState(menuId, CoopPlayerSlot.None);
+        return true;
+    }
+
+    private static Exception? MenuCallbackFinalizer(Exception? __exception, BuildCallState __state)
+    {
+        if (__state.Active)
+        {
+            BuilderMenuScope.Exit();
+        }
+
+        return __exception;
     }
 
     /// <summary>
@@ -560,7 +618,9 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         }
 
         if (!active._sessions.TryGetValue(
-                UnityLiveness.GetObjectId(operation.SourceRegion),
+                new BuilderSessionKey(
+                    UnityLiveness.GetObjectId(operation.SourceRegion),
+                    operation.Slot),
                 out BuilderSession session))
         {
             return true;
@@ -735,29 +795,21 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         }
 
         int regionId = UnityLiveness.GetObjectId(__instance);
+        BuilderSessionKey key = new(regionId, slot);
 
-        // The region reservation is about who owns this catalogue entry point, not about the
-        // singleton cursor; the cursor is claimed later, when Play or PlayMove actually runs.
-        if (!active._context.Reservations.TryAcquire(
-                __instance,
-                owner,
-                slot,
-                CoopReservationKind.PlaceBuilding,
-                CoopReservationPolicy.UntilMenuClose))
+        // No reservation on the region. A Build sign is only an entry point: the catalogue window it
+        // opens is instantiated per interaction, so both players can browse the same sign at once.
+        // Reserving it here is what made the second player's interaction bounce off with
+        // REGION_BUSY. What genuinely cannot be shared is the singleton cursor, and that is claimed
+        // later, in PlaceBuilding and PlayMove.
+        if (active._sessions.ContainsKey(key))
         {
-            active._refusals++;
-
-            active._context.Reservations.TryGetHolder(__instance, out CoopPlayerSlot holder, out _);
-            active._context.Log.LogInfo(
-                "[BF-BUILD] REGION_BUSY owner=" + CoopPlayerRegistry.DescribeSlot(slot) +
-                " heldBy=" + CoopPlayerRegistry.DescribeSlot(holder) +
-                " behavior=other-player-keeps-moving");
-
-            return false;
+            // This player already has a catalogue open on this sign; the stock path reopens it.
+            return true;
         }
 
-        active._sessions[regionId] = new BuilderSession(
-            regionId,
+        active._sessions[key] = new BuilderSession(
+            key.RegionId,
             __instance,
             owner!,
             slot,
@@ -769,7 +821,7 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         // and from there travels with the coroutine's own state machine.
         active._pendingOpenContext = new BuilderMenuOpenContext(
             ++active._openContextIds,
-            regionId,
+            key.RegionId,
             __instance,
             owner!,
             slot);
@@ -795,7 +847,7 @@ internal sealed class CoopBuildingFeature : ICoopFeature
 
         if (__exception != null && __state.Active)
         {
-            active?.EndSession(__state.RegionId, "enter-threw");
+            active?.EndSession(new BuilderSessionKey(__state.RegionId, __state.Slot), "enter-threw");
         }
 
         return __exception;
@@ -837,8 +889,8 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         }
 
         int regionId = context.RegionId;
-        if (!_sessions.TryGetValue(regionId, out BuilderSession session) ||
-            session.Slot != context.Slot)
+        BuilderSessionKey key = new(regionId, context.Slot);
+        if (!_sessions.TryGetValue(key, out BuilderSession session))
         {
             OperationalLog.Detail(
                 _context.Log,
@@ -850,8 +902,8 @@ internal sealed class CoopBuildingFeature : ICoopFeature
 
         context.Consumed = true;
 
-        _sessions[regionId] = session.WithMenu(menuId, menu).WithMode(CoopBuilderMode.Browse);
-        _menuToSession[menuId] = regionId;
+        _sessions[key] = session.WithMenu(menuId, menu).WithMode(CoopBuilderMode.Browse);
+        _menuToSession[menuId] = key;
 
         EnterTimeScaleToken(menuId, menu, session.Slot);
         PublishUiOwnership(menu, session.Slot, "build-menu");
@@ -880,16 +932,18 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         // Only this menu's token. A Hide on an unregistered menu, or a duplicate Hide, is a no-op.
         ExitTimeScaleToken(menuId, "menu-hidden");
 
-        if (!_menuToSession.TryGetValue(menuId, out int regionId))
+        if (!_menuToSession.TryGetValue(menuId, out BuilderSessionKey key))
         {
             return;
         }
 
         _menuToSession.Remove(menuId);
 
-        if (_sessions.TryGetValue(regionId, out BuilderSession session))
+        // Only this owner's session loses its menu. The other player's catalogue on the same Build
+        // sign is a different key and is untouched.
+        if (_sessions.TryGetValue(key, out BuilderSession session))
         {
-            _sessions[regionId] = session.WithMenu(0, null);
+            _sessions[key] = session.WithMenu(0, null);
         }
 
         RemoveOwnership(menu);
@@ -912,24 +966,81 @@ internal sealed class CoopBuildingFeature : ICoopFeature
             return true;
         }
 
-        int regionId = UnityLiveness.GetObjectId(__instance);
-        if (!active._sessions.TryGetValue(regionId, out BuilderSession session))
+        // Both players' catalogues call PlaceBuilding on the same Interaction_PlacementRegion, so
+        // the instance says nothing about the owner. The menu that fired the callback does.
+        if (!active.TryResolveSessionFromMenuScope(
+                __instance,
+                out BuilderSessionKey key,
+                out BuilderSession session))
         {
             return true;
         }
 
-        if (!active.TryClaimCursor(session.Owner, session.Slot, __instance, null, out CoopPlacementOperation? operation))
+        if (!active.TryClaimCursor(session.Owner, session.Slot, session.Region, null, out CoopPlacementOperation? operation))
         {
             // Refused: the other player is driving the cursor. Their catalogue stays open.
             return false;
         }
 
         operation!.State = CoopPlacementOperationState.Positioning;
-        active._sessions[regionId] = session.WithMode(CoopBuilderMode.PositionNew);
+        active._sessions[key] = session.WithMode(CoopBuilderMode.PositionNew);
 
         BuilderCallbackScope.Enter(session);
-        __state = new BuildCallState(regionId, session.Slot);
+        __state = new BuildCallState(key.RegionId, session.Slot);
         return true;
+    }
+
+    /// <summary>
+    /// Resolves which player's catalogue produced the stock callback currently running.
+    ///
+    /// The menu instance is the only reliable signal: with two catalogues open on one Build sign,
+    /// the interaction instance is shared and the session table has two entries for it.
+    /// </summary>
+    private bool TryResolveSessionFromMenuScope(
+        object region,
+        out BuilderSessionKey key,
+        out BuilderSession session)
+    {
+        key = default;
+        session = default;
+
+        int menuId = BuilderMenuScope.CurrentMenuId;
+        if (menuId != 0 &&
+            _menuToSession.TryGetValue(menuId, out key) &&
+            _sessions.TryGetValue(key, out session))
+        {
+            return true;
+        }
+
+        // No menu scope: only safe when this region has exactly one session, which is the
+        // single-player and one-catalogue case.
+        int regionId = UnityLiveness.GetObjectId(region);
+        int matches = 0;
+
+        foreach (KeyValuePair<BuilderSessionKey, BuilderSession> pair in _sessions)
+        {
+            if (pair.Key.RegionId != regionId)
+            {
+                continue;
+            }
+
+            matches++;
+            if (matches > 1)
+            {
+                OperationalLog.Detail(
+                    _context.Log,
+                    "[BF-BUILD] CALLBACK_OWNER_AMBIGUOUS region=" +
+                    regionId.ToString(CultureInfo.InvariantCulture) +
+                    " sessions=" + matches.ToString(CultureInfo.InvariantCulture) +
+                    " behavior=stock");
+                return false;
+            }
+
+            key = pair.Key;
+            session = pair.Value;
+        }
+
+        return matches == 1;
     }
 
     private static Exception? PlaceBuildingFinalizer(Exception? __exception, BuildCallState __state)
@@ -1015,7 +1126,8 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         }
 
         operation!.State = CoopPlacementOperationState.Positioning;
-        active._sessions[session.RegionId] = session.WithMode(CoopBuilderMode.MoveExisting);
+        active._sessions[new BuilderSessionKey(session.RegionId, session.Slot)] =
+            session.WithMode(CoopBuilderMode.MoveExisting);
 
         active.PublishWorldOwnership(structure, session.Slot, "build-move");
 
@@ -1084,21 +1196,26 @@ internal sealed class CoopBuildingFeature : ICoopFeature
             return true;
         }
 
-        int regionId = UnityLiveness.GetObjectId(__instance);
-        if (!active._sessions.TryGetValue(regionId, out BuilderSession session))
+        // Which catalogue cancelled: the window that raised OnCancel, not just the shared region.
+        if (!active.TryResolveSessionFromMenuScope(
+                __instance,
+                out BuilderSessionKey key,
+                out BuilderSession session))
         {
             return true;
         }
 
         active.BeginSignalChain();
 
+        // The cursor only belongs to this cancel when the in-flight operation is this owner's.
         bool cursorHeld = active._operation != null &&
             !active._operation.IsStale &&
-            UnityLiveness.GetObjectId(active._operation.SourceRegion) == regionId;
+            active._operation.Slot == session.Slot &&
+            UnityLiveness.GetObjectId(active._operation.SourceRegion) == key.RegionId;
 
         CoopCancelOrigin origin = CoopBuilderCancelArbiter.Classify(session.Mode, cursorHeld);
 
-        __state = new BuildCallState(regionId, session.Slot, origin);
+        __state = new BuildCallState(key.RegionId, session.Slot, origin);
         return true;
     }
 
@@ -1115,7 +1232,8 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         }
 
         int regionId = __state.RegionId;
-        CoopCancelOutcome outcome = active._cancelArbiter.Resolve(__state.CancelOrigin, regionId);
+        BuilderSessionKey key = new(regionId, __state.Slot);
+        CoopCancelOutcome outcome = active._cancelArbiter.Resolve(__state.CancelOrigin, key);
 
         if (outcome == CoopCancelOutcome.AlreadyReturned)
         {
@@ -1134,9 +1252,9 @@ internal sealed class CoopBuildingFeature : ICoopFeature
 
         if (outcome == CoopCancelOutcome.ReturnToCatalog)
         {
-            if (active._sessions.TryGetValue(regionId, out BuilderSession session))
+            if (active._sessions.TryGetValue(key, out BuilderSession session))
             {
-                active._sessions[regionId] = session.WithMode(CoopBuilderMode.ReturningToBrowse);
+                active._sessions[key] = session.WithMode(CoopBuilderMode.ReturningToBrowse);
             }
 
             // An unconfirmed preview always restores; EndOperation is what reopens the catalogue
@@ -1151,7 +1269,7 @@ internal sealed class CoopBuildingFeature : ICoopFeature
                 return __exception;
             }
 
-            active.EndSession(regionId, "cancelled");
+            active.EndSession(key, "cancelled");
             return __exception;
         }
 
@@ -1161,7 +1279,7 @@ internal sealed class CoopBuildingFeature : ICoopFeature
             CoopPlacementOperationState.Cancelled,
             CoopPlacementEndReason.CatalogClosed);
 
-        active.EndSession(regionId, "catalog-closed");
+        active.EndSession(key, "catalog-closed");
         return __exception;
     }
 
@@ -1312,18 +1430,18 @@ internal sealed class CoopBuildingFeature : ICoopFeature
             return;
         }
 
-        int regionId = UnityLiveness.GetObjectId(operation.SourceRegion);
+        BuilderSessionKey key = new(UnityLiveness.GetObjectId(operation.SourceRegion), operation.Slot);
 
         // The stock cancel path emits both ClearPrefabs and Interaction_PlacementRegion.Cancel in
         // the same chain. Recording the return here makes the second signal a no-op, so one
         // cancellation can never open two catalogues nor close the session it just reopened.
-        if (!_cancelArbiter.TryRecordReturn(regionId))
+        if (!_cancelArbiter.TryRecordReturn(key))
         {
             return;
         }
 
         ReturnToCatalog(
-            regionId,
+            key,
             endReason == CoopPlacementEndReason.Confirmed ? "post-confirm" : "post-preview-cancel");
     }
 
@@ -1345,23 +1463,23 @@ internal sealed class CoopBuildingFeature : ICoopFeature
     /// interaction's own OpenBuildMenu rather than flipping an internal enum. If that entry point is
     /// unavailable the session is closed instead, so the mode never claims to be active without UI.
     /// </summary>
-    private void ReturnToCatalog(int regionId, string reason)
+    private void ReturnToCatalog(BuilderSessionKey key, string reason)
     {
-        if (!_sessions.TryGetValue(regionId, out BuilderSession session))
+        if (!_sessions.TryGetValue(key, out BuilderSession session))
         {
             return;
         }
 
         if (!_context.Config.UnifiedBuildEditMode.Value)
         {
-            EndSession(regionId, reason);
+            EndSession(key, reason);
             return;
         }
 
         // Menu still open: nothing to reopen, just go back to browsing it.
         if (session.MenuId != 0 && UnityLiveness.IsActiveComponent(session.Menu))
         {
-            _sessions[regionId] = session.WithMode(CoopBuilderMode.Browse);
+            _sessions[key] = session.WithMode(CoopBuilderMode.Browse);
             OperationalLog.Detail(
                 _context.Log,
                 "[BF-BUILD] MODE_RETAINED owner=" + CoopPlayerRegistry.DescribeSlot(session.Slot) +
@@ -1374,11 +1492,11 @@ internal sealed class CoopBuildingFeature : ICoopFeature
             _context.Log.LogInfo(
                 "[BF-BUILD] UNIFIED_EXIT owner=" + CoopPlayerRegistry.DescribeSlot(session.Slot) +
                 " reason=catalog-reopen-unavailable behavior=stock-close");
-            EndSession(regionId, "unified-reopen-unavailable");
+            EndSession(key, "unified-reopen-unavailable");
             return;
         }
 
-        _sessions[regionId] = session.WithMenu(0, null).WithMode(CoopBuilderMode.OpeningCatalog);
+        _sessions[key] = session.WithMenu(0, null).WithMode(CoopBuilderMode.OpeningCatalog);
 
         _context.Log.LogInfo(
             "[BF-BUILD] CATALOG_REOPENED owner=" + CoopPlayerRegistry.DescribeSlot(session.Slot) +
@@ -1459,18 +1577,19 @@ internal sealed class CoopBuildingFeature : ICoopFeature
     private int _openContextIds;
     private bool _catalogCorrelationBound;
     private bool _placementLoopScoped;
+    private bool _menuCallbackScoped;
     private FieldInfo? _regionInstanceField;
     private FieldInfo? _regionCurrentModeField;
     private FieldInfo? _regionStructureToMoveField;
 
-    private void EndSession(int regionId, string reason)
+    private void EndSession(BuilderSessionKey key, string reason)
     {
-        if (!_sessions.TryGetValue(regionId, out BuilderSession session))
+        if (!_sessions.TryGetValue(key, out BuilderSession session))
         {
             return;
         }
 
-        _sessions.Remove(regionId);
+        _sessions.Remove(key);
 
         if (session.MenuId != 0)
         {
@@ -1661,7 +1780,7 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         }
 
         // A menu registered against a session that no longer exists.
-        foreach (KeyValuePair<int, int> pair in _menuToSession)
+        foreach (KeyValuePair<int, BuilderSessionKey> pair in _menuToSession)
         {
             if (!_sessions.ContainsKey(pair.Value))
             {
@@ -1727,20 +1846,20 @@ internal sealed class CoopBuildingFeature : ICoopFeature
 
         _staleBuffer.Clear();
 
-        foreach (KeyValuePair<int, BuilderSession> pair in _sessions)
+        foreach (KeyValuePair<BuilderSessionKey, BuilderSession> pair in _sessions)
         {
             BuilderSession session = pair.Value;
             if (!FollowerSceneGeneration.IsCurrent(session.Generation) ||
                 !UnityLiveness.IsAlive(session.Owner) ||
                 !UnityLiveness.IsAlive(session.Region))
             {
-                _staleBuffer.Add(pair.Key);
+                _sessionKeyBuffer.Add(pair.Key);
             }
         }
 
         for (int index = 0; index < _staleBuffer.Count; index++)
         {
-            EndSession(_staleBuffer[index], "recovery");
+            EndSession(_sessionKeyBuffer[index], "recovery");
             released++;
         }
 
@@ -1796,14 +1915,14 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         }
 
         _staleBuffer.Clear();
-        foreach (int regionId in _sessions.Keys)
+        foreach (BuilderSessionKey sessionKey in _sessions.Keys)
         {
-            _staleBuffer.Add(regionId);
+            _sessionKeyBuffer.Add(sessionKey);
         }
 
         for (int index = 0; index < _staleBuffer.Count; index++)
         {
-            EndSession(_staleBuffer[index], "manual-recovery");
+            EndSession(_sessionKeyBuffer[index], "manual-recovery");
             released++;
         }
 

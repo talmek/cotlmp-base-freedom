@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Globalization;
 using System.Reflection;
 using BepInEx.Logging;
@@ -37,6 +38,7 @@ internal sealed class CoopPlayerRegistry
     private const string MainPlayerObjectName = "PlayerPrefab(Clone)";
     private const string CoopPlayerObjectNamePrefix = "COOP PLAYER";
     private const float RebindIntervalSeconds = 0.5f;
+    private const int MaximumFallbackScans = 20;
 
     private static readonly BindingFlags StaticFlags =
         BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
@@ -49,6 +51,12 @@ internal sealed class CoopPlayerRegistry
 
     private PlayerBinding _player1;
     private PlayerBinding _player2;
+    private FieldInfo? _playersListField;
+    private bool _playersListResolved;
+
+    /// <summary>Budget for the object-graph fallback, so a missing contract cannot stall forever.</summary>
+    private int _scansRemaining = MaximumFallbackScans;
+
     private float _nextRebindAt;
     private bool _warnedContract;
     private bool _reportedPair;
@@ -139,22 +147,23 @@ internal sealed class CoopPlayerRegistry
             _reportedPair = false;
         }
 
-        // Resources.FindObjectsOfTypeAll is a full scan, so it is gated behind the rebind interval
-        // and only reached when a slot is actually missing.
-        UnityEngine.Object[] candidates;
-        try
+        // The game keeps its own list of live players (PlayerFarming.players), so reading it is a
+        // field access over at most two entries. Resources.FindObjectsOfTypeAll walks the entire
+        // loaded object graph — assets and inactive objects included — and this method runs twice a
+        // second for as long as either slot is missing, which is most of a loading screen and all of
+        // the main menu. That scan was a periodic stall, not a one-off cost.
+        IList? candidates = ReadPlayerList();
+        if (candidates == null)
         {
-            candidates = Resources.FindObjectsOfTypeAll(_playerFarmingType!);
-        }
-        catch
-        {
+            // No list contract: fall back to the scan, but only once per rebind interval and only
+            // while the contract is genuinely unavailable.
+            RebindByScan();
             return;
         }
 
-        for (int index = 0; index < candidates.Length; index++)
+        for (int index = 0; index < candidates.Count; index++)
         {
-            UnityEngine.Object candidate = candidates[index];
-            if (candidate == null || candidate is not Component component)
+            if (candidates[index] is not Component component)
             {
                 continue;
             }
@@ -193,6 +202,86 @@ internal sealed class CoopPlayerRegistry
                 "[BF-COOP] PLAYERS_BOUND p1=" + UnityLiveness.Describe(_player1.Player) +
                 " p2=" + UnityLiveness.Describe(_player2.Player) +
                 " generation=" + FollowerSceneGeneration.Current.ToString(CultureInfo.InvariantCulture));
+        }
+    }
+
+    /// <summary>
+    /// Reads the game's own <c>PlayerFarming.players</c> list. Returns null when the contract is
+    /// unavailable, which is the only case that still justifies a scan.
+    /// </summary>
+    private IList? ReadPlayerList()
+    {
+        if (_playersListResolved)
+        {
+            return _playersListField?.GetValue(null) as IList;
+        }
+
+        _playersListResolved = true;
+
+        try
+        {
+            _playersListField = _playerFarmingType?.GetField("players", StaticFlags);
+        }
+        catch
+        {
+            _playersListField = null;
+        }
+
+        if (_playersListField == null)
+        {
+            _log.LogWarning(
+                "[BF-COOP] PLAYER_LIST_UNAVAILABLE contract=PlayerFarming.players " +
+                "behavior=falling-back-to-object-scan");
+        }
+
+        return _playersListField?.GetValue(null) as IList;
+    }
+
+    /// <summary>
+    /// Last-resort binding when the game exposes no player list. Kept behind the same rebind
+    /// interval, and behind a scan budget so a build without the contract cannot stall forever.
+    /// </summary>
+    private void RebindByScan()
+    {
+        if (_playerFarmingType == null || _scansRemaining <= 0)
+        {
+            return;
+        }
+
+        _scansRemaining--;
+
+        UnityEngine.Object[] candidates;
+        try
+        {
+            candidates = Resources.FindObjectsOfTypeAll(_playerFarmingType);
+        }
+        catch
+        {
+            return;
+        }
+
+        for (int index = 0; index < candidates.Length; index++)
+        {
+            if (candidates[index] is not Component component)
+            {
+                continue;
+            }
+
+            GameObject gameObject = component.gameObject;
+            if (gameObject == null || !gameObject.activeInHierarchy)
+            {
+                continue;
+            }
+
+            CoopPlayerSlot slot = ClassifySlot(gameObject.name);
+            if (slot == CoopPlayerSlot.Player1 && !IsBindingUsable(_player1))
+            {
+                _player1 = new PlayerBinding(component, FollowerSceneGeneration.Current);
+            }
+            else if (slot == CoopPlayerSlot.Player2 && !IsBindingUsable(_player2))
+            {
+                _player2 = new PlayerBinding(component, FollowerSceneGeneration.Current);
+            }
         }
     }
 

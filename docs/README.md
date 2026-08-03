@@ -1,6 +1,6 @@
 # Índice da documentação
 
-Versão atual: **0.19.2**. Esta pasta descreve o código do HEAD.
+Versão atual: **0.19.3**. Esta pasta descreve o código do HEAD.
 
 Os documentos abaixo estão em três grupos. Os do primeiro grupo são **vivos** — descrevem o código
 como ele está agora e são atualizados junto com ele. Os demais são **históricos** e não são

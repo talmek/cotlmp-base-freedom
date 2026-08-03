@@ -152,7 +152,7 @@ internal enum CoopCancelOutcome
 /// </summary>
 internal sealed class CoopBuilderCancelArbiter
 {
-    private readonly HashSet<int> _returnedThisChain = new(2);
+    private readonly HashSet<BuilderSessionKey> _returnedThisChain = new(2);
     private int _chainFrame = -1;
 
     /// <summary>
@@ -174,14 +174,14 @@ internal sealed class CoopBuilderCancelArbiter
     /// Records that this region has been put back on its catalogue during the current chain.
     /// Returns false when the chain had already done it, which is what stops a second window.
     /// </summary>
-    internal bool TryRecordReturn(int regionId)
+    internal bool TryRecordReturn(BuilderSessionKey session)
     {
-        return _returnedThisChain.Add(regionId);
+        return _returnedThisChain.Add(session);
     }
 
-    internal bool HasReturned(int regionId)
+    internal bool HasReturned(BuilderSessionKey session)
     {
-        return _returnedThisChain.Contains(regionId);
+        return _returnedThisChain.Contains(session);
     }
 
     /// <summary>
@@ -213,9 +213,9 @@ internal sealed class CoopBuilderCancelArbiter
     /// this signal looks like now, if the same chain already returned the region then it is the
     /// second half of one cancellation and must be inert.
     /// </summary>
-    internal CoopCancelOutcome Resolve(CoopCancelOrigin origin, int regionId)
+    internal CoopCancelOutcome Resolve(CoopCancelOrigin origin, BuilderSessionKey session)
     {
-        if (HasReturned(regionId))
+        if (HasReturned(session))
         {
             return CoopCancelOutcome.AlreadyReturned;
         }
@@ -379,5 +379,96 @@ internal static class BuilderCallbackScope
     {
         _depth = 0;
         _currentSession = null;
+    }
+}
+
+/// <summary>
+/// Identity of one builder session: a region plus the player who opened it.
+///
+/// Keying only on the region meant a single Build sign could hold one session, so the second player
+/// interacting with the same sign either replaced the first session or was refused outright. The
+/// catalogue window is instantiated per interaction, so the region is shared and the session is not.
+/// </summary>
+internal readonly struct BuilderSessionKey : IEquatable<BuilderSessionKey>
+{
+    internal BuilderSessionKey(int regionId, CoopPlayerSlot slot)
+    {
+        RegionId = regionId;
+        Slot = slot;
+    }
+
+    internal int RegionId { get; }
+    internal CoopPlayerSlot Slot { get; }
+
+    public bool Equals(BuilderSessionKey other)
+    {
+        return RegionId == other.RegionId && Slot == other.Slot;
+    }
+
+    public override bool Equals(object? obj)
+    {
+        return obj is BuilderSessionKey other && Equals(other);
+    }
+
+    public override int GetHashCode()
+    {
+        unchecked
+        {
+            return (RegionId * 397) ^ (int)Slot;
+        }
+    }
+}
+
+/// <summary>
+/// Menu instance whose stock callback is executing right now.
+///
+/// <c>UIBuildMenuController.ChosenBuilding</c> and <c>OnCancelButtonInput</c> are instance methods
+/// on the window, so patching them is the one place the owner is unambiguous. Both players' windows
+/// call back into the same <c>Interaction_PlacementRegion</c>, so without this the callback could
+/// only be attributed when a single catalogue was open on that sign.
+///
+/// Lives for the duration of one callback, never across frames.
+/// </summary>
+internal static class BuilderMenuScope
+{
+    [ThreadStatic]
+    private static int _menuId;
+
+    [ThreadStatic]
+    private static int _depth;
+
+    internal static int CurrentMenuId => _depth > 0 ? _menuId : 0;
+
+    internal static bool IsActive => _depth > 0;
+
+    internal static void Enter(int menuId)
+    {
+        if (_depth == 0)
+        {
+            _menuId = menuId;
+        }
+
+        _depth++;
+    }
+
+    internal static void Exit()
+    {
+        if (_depth == 0)
+        {
+            return;
+        }
+
+        _depth--;
+
+        if (_depth == 0)
+        {
+            _menuId = 0;
+        }
+    }
+
+    internal static void Reset()
+    {
+        _depth = 0;
+        _menuId = 0;
     }
 }

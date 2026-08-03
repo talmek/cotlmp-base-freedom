@@ -28,6 +28,9 @@ internal sealed class FollowerGlobalModalOwnershipController : IDisposable
     private const int PriorityFirst = 900;
     private const int PriorityLast = 0;
     private const int MissingSessionFallbackTicks = 1800;
+
+    /// <summary>How many object-graph scans a summary modal may cost before we stop looking.</summary>
+    private const int MaximumSummaryCaptureAttempts = 4;
     private const double DuplicateCancelWindowMilliseconds = 120.0;
 
     private static readonly BindingFlags InstanceFlags =
@@ -341,8 +344,13 @@ internal sealed class FollowerGlobalModalOwnershipController : IDisposable
         if (_activeModalKind == GlobalModalKind.FollowerSummary &&
             _activeModalInstance == null)
         {
+            // FindActiveSummaryMenu is a Resources.FindObjectsOfTypeAll<Component> scan — the whole
+            // loaded object graph. Retrying it every 30 ticks for as long as the modal is open was a
+            // periodic stall. A few attempts are enough for a menu that is being instantiated; after
+            // that the modal is simply tracked without its instance.
             _captureRetryTicks++;
-            if (_captureRetryTicks == 1 || _captureRetryTicks % 30 == 0)
+            if (_captureRetryTicks <= MaximumSummaryCaptureAttempts * 30 &&
+                (_captureRetryTicks == 1 || _captureRetryTicks % 30 == 0))
             {
                 _activeModalInstance = FindActiveSummaryMenu();
             }

@@ -108,6 +108,17 @@ internal static class Program
         BadgeAnchorsAreExplicit();
         MarkerIsClampedToTheVisibleArea();
 
+        TwoOwnersShareOneBuildSign();
+        SameSignCancelChainsAreIndependent();
+        BuildSignIsNotReservedExclusively();
+        MenuCallbackScopeNamesTheOwningCatalog();
+        MenuScopeIsEmptyBetweenCallbacks();
+        FollowerCommandScopeReplacesTheStackWalk();
+        ConversationBoundaryIsOwnerScoped();
+        PlayerRegistryDoesNotScanTheObjectGraph();
+        PerFrameFollowerPathsAreAllocationFree();
+        DisableAllCoversTheCoreModules();
+
         if (_failures > 0)
         {
             Console.Error.WriteLine($"Smoke tests failed: {_failures}");
@@ -1358,7 +1369,7 @@ internal static class Program
     // fresh cancel from the catalogue, and closed the session the player had just been returned to.
     private static void DuplicateCancelSignalsOpenOneCatalog()
     {
-        const int regionId = 42;
+        BuilderSessionKey regionId = new(42, CoopPlayerSlot.Player1);
         CoopBuilderCancelArbiter arbiter = new();
 
         // --- frame N: the player cancels an active preview -------------------------------------
@@ -1411,7 +1422,7 @@ internal static class Program
     // path, and the path where the preview is torn down by the Cancel body itself.
     private static void PreviewCancelWithoutAPriorReturnGoesBackToTheCatalog()
     {
-        const int regionId = 7;
+        BuilderSessionKey regionId = new(7, CoopPlayerSlot.Player2);
         CoopBuilderCancelArbiter arbiter = new();
         arbiter.BeginChain(frame: 200);
 
@@ -1459,19 +1470,19 @@ internal static class Program
         CoopBuilderCancelArbiter arbiter = new();
 
         arbiter.BeginChain(frame: 300);
-        arbiter.TryRecordReturn(1);
+        arbiter.TryRecordReturn(new BuilderSessionKey(1, CoopPlayerSlot.Player1));
         arbiter.BeginChain(frame: 300);
         Assert(
-            arbiter.HasReturned(1),
+            arbiter.HasReturned(new BuilderSessionKey(1, CoopPlayerSlot.Player1)),
             "re-entering the same frame must not clear the chain");
 
         arbiter.BeginChain(frame: 301);
-        Assert(!arbiter.HasReturned(1), "a new frame is a new chain");
+        Assert(!arbiter.HasReturned(new BuilderSessionKey(1, CoopPlayerSlot.Player1)), "a new frame is a new chain");
 
-        arbiter.TryRecordReturn(1);
+        arbiter.TryRecordReturn(new BuilderSessionKey(1, CoopPlayerSlot.Player1));
         arbiter.Reset();
         Assert(
-            !arbiter.HasReturned(1),
+            !arbiter.HasReturned(new BuilderSessionKey(1, CoopPlayerSlot.Player1)),
             "a scene transition or teardown clears the chain outright");
     }
 
@@ -1487,7 +1498,7 @@ internal static class Program
             source.Contains("CoopBuilderCancelArbiter.Classify(session.Mode, cursorHeld)"),
             "classification uses the pre-stock session mode and cursor state");
         Assert(
-            source.Contains("active._cancelArbiter.Resolve(__state.CancelOrigin, regionId)"),
+            source.Contains("active._cancelArbiter.Resolve(__state.CancelOrigin, key)"),
             "the finalizer must act on the captured origin, not on the post-body state");
         Assert(
             !source.Contains("bool wasPositioning = session.Mode =="),
@@ -1643,6 +1654,262 @@ internal static class Program
         Assert(
             !source.Contains("marker.Rect.position = new Vector3(screen.x, screen.y, 0.0f);"),
             "writing Rect.position directly ignores the canvas scale");
+    }
+
+    // ---- 0.19.3: two catalogues on one Build sign ----------------------------------------------
+
+    // The runtime session showed a single SESSION_BEGIN on "Build sign#1222570": the region was
+    // reserved, so the second player's interaction bounced off with REGION_BUSY.
+    private static void TwoOwnersShareOneBuildSign()
+    {
+        const int sharedRegion = 1222570;
+
+        BuilderSessionKey p1 = new(sharedRegion, CoopPlayerSlot.Player1);
+        BuilderSessionKey p2 = new(sharedRegion, CoopPlayerSlot.Player2);
+
+        Assert(!p1.Equals(p2), "the same sign must yield two distinct session keys");
+        Assert(
+            p1.GetHashCode() != p2.GetHashCode() || !p1.Equals(p2),
+            "the keys must not collide");
+
+        Dictionary<BuilderSessionKey, int> sessions = new();
+        sessions[p1] = 1;
+        sessions[p2] = 2;
+
+        Assert(sessions.Count == 2, "both players hold a session on the same Build sign");
+        Assert(
+            sessions[p1] == 1 && sessions[p2] == 2,
+            "neither session overwrites the other");
+
+        sessions.Remove(p1);
+        Assert(
+            sessions.Count == 1 && sessions.ContainsKey(p2),
+            "closing one catalogue must leave the other player's open");
+
+        Assert(
+            new BuilderSessionKey(sharedRegion, CoopPlayerSlot.Player1).Equals(p1),
+            "the key is a value identity, so a rebuilt key still finds the session");
+    }
+
+    // One player's cancellation must not suppress the other's in the same frame.
+    private static void SameSignCancelChainsAreIndependent()
+    {
+        const int sharedRegion = 99;
+        BuilderSessionKey p1 = new(sharedRegion, CoopPlayerSlot.Player1);
+        BuilderSessionKey p2 = new(sharedRegion, CoopPlayerSlot.Player2);
+
+        CoopBuilderCancelArbiter arbiter = new();
+        arbiter.BeginChain(frame: 500);
+
+        Assert(arbiter.TryRecordReturn(p1), "P1's cancellation returns their catalogue");
+        Assert(
+            arbiter.Resolve(CoopCancelOrigin.Preview, p1) == CoopCancelOutcome.AlreadyReturned,
+            "P1's second signal is suppressed");
+        Assert(
+            arbiter.Resolve(CoopCancelOrigin.Preview, p2) == CoopCancelOutcome.ReturnToCatalog,
+            "P2's cancellation on the same sign is a separate chain entry");
+        Assert(
+            arbiter.Resolve(CoopCancelOrigin.Catalog, p2) == CoopCancelOutcome.EndSession,
+            "and P2 closing their catalogue ends only their session");
+    }
+
+    private static void BuildSignIsNotReservedExclusively()
+    {
+        string source = ReadCode("Coop", "CoopBuildingFeature.cs");
+
+        Assert(
+            !source.Contains("REGION_BUSY"),
+            "the region must not be refused to the second player");
+        Assert(
+            !source.Contains("CoopReservationKind.PlaceBuilding,\n                CoopReservationPolicy.UntilMenuClose"),
+            "the Build sign must not hold a reservation until its menu closes");
+        Assert(
+            source.Contains("Dictionary<BuilderSessionKey, BuilderSession> _sessions"),
+            "sessions must be keyed by region AND owner");
+        Assert(
+            source.Contains("Dictionary<int, BuilderSessionKey> _menuToSession"),
+            "a menu must resolve to one owner's session");
+    }
+
+    private static void MenuCallbackScopeNamesTheOwningCatalog()
+    {
+        BuilderMenuScope.Reset();
+        Assert(BuilderMenuScope.CurrentMenuId == 0, "no callback is running");
+
+        BuilderMenuScope.Enter(1001);
+        Assert(BuilderMenuScope.CurrentMenuId == 1001, "the scope names the window that called back");
+
+        BuilderMenuScope.Enter(2002);
+        Assert(
+            BuilderMenuScope.CurrentMenuId == 1001,
+            "a nested stock call must not repoint the scope at another window");
+
+        BuilderMenuScope.Exit();
+        BuilderMenuScope.Exit();
+        Assert(BuilderMenuScope.CurrentMenuId == 0, "the scope closes exactly once");
+
+        string source = ReadSource("Coop", "CoopBuildingFeature.cs");
+        Assert(
+            source.Contains("MenuCallbackPrefix") && source.Contains("ChosenBuilding"),
+            "the window's own callback is where the owner is unambiguous");
+        Assert(
+            source.Contains("TryResolveSessionFromMenuScope"),
+            "PlaceBuilding and Cancel must resolve their owner from that scope");
+        Assert(
+            source.Contains("CALLBACK_OWNER_AMBIGUOUS"),
+            "two sessions on one sign with no scope must fall back to stock, not guess");
+    }
+
+    private static void MenuScopeIsEmptyBetweenCallbacks()
+    {
+        BuilderMenuScope.Reset();
+        BuilderMenuScope.Exit();
+        BuilderMenuScope.Exit();
+
+        Assert(
+            BuilderMenuScope.CurrentMenuId == 0 && !BuilderMenuScope.IsActive,
+            "an unbalanced exit must not resurrect a window");
+
+        BuilderMenuScope.Enter(7);
+        Assert(BuilderMenuScope.IsActive, "the scope still works afterwards");
+        BuilderMenuScope.Reset();
+        Assert(!BuilderMenuScope.IsActive, "a transition clears it outright");
+    }
+
+    // ---- 0.19.3: periodic stalls ---------------------------------------------------------------
+
+    private static void FollowerCommandScopeReplacesTheStackWalk()
+    {
+        FollowerCommandScope.Reset();
+        Assert(!FollowerCommandScope.IsActive, "no command is running");
+
+        FollowerCommandScope.Enter();
+        Assert(FollowerCommandScope.IsActive, "the command marks itself");
+        FollowerCommandScope.Enter();
+        FollowerCommandScope.Exit();
+        Assert(FollowerCommandScope.IsActive, "nesting holds the marker");
+        FollowerCommandScope.Exit();
+        Assert(!FollowerCommandScope.IsActive, "and releases it exactly once");
+
+        FollowerCommandScope.Exit();
+        Assert(!FollowerCommandScope.IsActive, "an extra exit cannot go negative");
+
+        string source = ReadCode("Followers", "FollowerInteractionRuntimeController.cs");
+        Assert(
+            !source.Contains("new StackTrace("),
+            "a stack trace must not run on a gameplay path");
+        Assert(
+            !source.Contains("GetProperty(\"Count\""),
+            "the per-frame session count must be a plain field read");
+        Assert(
+            source.Contains("FollowerCommandScope.IsActive"),
+            "the typed marker is what decides the suppression now");
+    }
+
+    private static void PlayerRegistryDoesNotScanTheObjectGraph()
+    {
+        string source = ReadCode("Coop", "CoopPlayerRegistry.cs");
+
+        Assert(
+            source.Contains("ReadPlayerList"),
+            "the registry must read the game's own PlayerFarming.players list");
+        Assert(
+            source.Contains("_scansRemaining"),
+            "the object-graph fallback must be budgeted, not unbounded");
+        Assert(
+            source.IndexOf("Resources.FindObjectsOfTypeAll", StringComparison.Ordinal) ==
+                source.LastIndexOf("Resources.FindObjectsOfTypeAll", StringComparison.Ordinal),
+            "there must be exactly one remaining scan call, on the fallback path");
+    }
+
+    private static void PerFrameFollowerPathsAreAllocationFree()
+    {
+        string runtime = ReadSource("Followers", "FollowerInteractionRuntimeController.cs");
+
+        Assert(
+            !runtime.Contains("_executingInteractions.ToArray()"),
+            "the per-frame tick must not copy its dictionary every frame");
+        Assert(
+            runtime.Contains("_expiredBuffer"),
+            "it must use a reusable buffer instead");
+
+        string modal = ReadSource("Followers", "FollowerGlobalModalOwnershipController.cs");
+        Assert(
+            modal.Contains("MaximumSummaryCaptureAttempts"),
+            "the summary-menu object-graph scan must be bounded");
+    }
+
+    // ---- 0.19.3: conversation boundary ---------------------------------------------------------
+
+    private static void ConversationBoundaryIsOwnerScoped()
+    {
+        string source = ReadSource("Followers", "FollowerConversationBoundaryPatch.cs");
+
+        Assert(
+            source.Contains("OnConversationNew"),
+            "the boundary must be the method that freezes every player");
+        Assert(
+            source.Contains("OnConversationNext"),
+            "and the one that clears the camera targets and adds only the speaker");
+        Assert(
+            source.Contains("LocalConversationOwner()") && source.Contains("SetInactive(owner)"),
+            "only the owning player may be set inactive");
+        Assert(
+            source.Contains("RemoveAllFromCameraPrefix"),
+            "the shared camera targets must survive a local conversation");
+        Assert(
+            source.Contains("if (!FollowerInteractionRuntimeState.HasLocalConversation())") &&
+                source.Contains("return true;"),
+            "no local conversation means the stock body runs untouched");
+
+        string runtime = ReadSource("Followers", "FollowerInteractionRuntimeController.cs");
+        Assert(
+            runtime.Contains("FollowerConversationBoundaryPatch.Install"),
+            "the boundary must actually be installed");
+        Assert(
+            !runtime.Contains("cameraConversation=shared\""),
+            "the start log must no longer claim a shared camera it did not deliver");
+    }
+
+    private static void DisableAllCoversTheCoreModules()
+    {
+        string script = System.IO.File.ReadAllText(
+            System.IO.Path.Combine(RepositoryRoot(), "tools", "configure-coop-expansion.ps1"));
+
+        Assert(
+            script.Contains("IndependentPlanting"),
+            "-DisableAll must be able to turn planting off");
+        Assert(
+            script.Contains("IndependentFollowerInteractions"),
+            "-DisableAll must be able to turn follower interactions off");
+        Assert(
+            script.Contains("'IndependentPlanting'") && script.Contains("$coreModules"),
+            "the core modules must be a named group, not silently bundled with the expansion");
+    }
+
+    /// <summary>
+    /// Source with comment lines removed. A gate that says "this construct must be gone" has to
+    /// look at code: the comment explaining why it was removed contains the very same words.
+    /// </summary>
+    private static string ReadCode(params string[] parts)
+    {
+        string[] lines = ReadSource(parts).Split('\n');
+        System.Text.StringBuilder code = new(lines.Length * 40);
+
+        for (int index = 0; index < lines.Length; index++)
+        {
+            string trimmed = lines[index].TrimStart();
+            if (trimmed.StartsWith("//", StringComparison.Ordinal) ||
+                trimmed.StartsWith("*", StringComparison.Ordinal) ||
+                trimmed.StartsWith("/*", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            code.Append(lines[index]).Append('\n');
+        }
+
+        return code.ToString();
     }
 
     private static string ReadSource(params string[] parts)

@@ -27,6 +27,9 @@ param(
     [switch]$EnableAll,
     [switch]$DisableAll,
 
+    [switch]$IndependentPlanting,
+    [switch]$IndependentFollowerInteractions,
+
     [switch]$Recovery,
     [switch]$RecoveryHotkey,
     [switch]$OwnershipIndicators,
@@ -52,6 +55,8 @@ Run the game once with COTLMP.BaseFreedom installed so BepInEx creates it.
 
 # section -> key, for every switch this script is allowed to touch.
 $moduleKeys = @{
+    'IndependentPlanting'             = @(@{ Section = 'Independent Planting';             Key = 'Enabled' })
+    'IndependentFollowerInteractions' = @(@{ Section = 'Independent Follower Interactions'; Key = 'Enabled' })
     'Recovery'            = @(@{ Section = 'Recovery';            Key = 'AutomaticRecoveryEnabled' })
     'RecoveryHotkey'      = @(@{ Section = 'Recovery';            Key = 'EmergencyRecoveryHotkeyEnabled' })
     'OwnershipIndicators' = @(@{ Section = 'Ownership Indicators'; Key = 'Enabled' })
@@ -77,10 +82,22 @@ $bulkModules = @(
     'SmartCamera'
 )
 
+# Core modules ship enabled and are not part of the cooperative expansion, so -EnableAll leaves them
+# alone. -DisableAll, however, is what a player reaches for to rule the plugin out entirely, and it
+# used to leave planting and follower interactions running.
+$coreModules = @(
+    'IndependentPlanting',
+    'IndependentFollowerInteractions'
+)
+
 $requested = @{}
 
 foreach ($module in $bulkModules) {
     if ($EnableAll) { $requested[$module] = $true }
+    if ($DisableAll) { $requested[$module] = $false }
+}
+
+foreach ($module in $coreModules) {
     if ($DisableAll) { $requested[$module] = $false }
 }
 
