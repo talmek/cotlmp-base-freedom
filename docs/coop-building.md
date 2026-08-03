@@ -18,12 +18,41 @@ Existe um cursor de posicionamento no jogo inteiro. Os dois jogadores **não** p
 mesmo tempo. O que pode ser paralelo é a navegação: cada jogador tem a sua própria instância de
 `UIBuildMenuController`.
 
-Por isso o módulo separa duas fases:
+E `UINavigatorNew` **também é singleton**, com um único `_currentSelectable` e um único
+`AllowInputOnlyFromPlayer`. Duas instâncias de `UIBuildMenuController` podem existir e empilhar
+`sortingOrder`, mas **não podem ser navegadas em paralelo**: só há um selectable em foco.
+
+Por isso o desenho real é:
 
 | Fase | Escopo | Concorrência |
 | --- | --- | --- |
-| Catálogo aberto, navegando | instância de menu por jogador | paralela |
-| Posicionar / mover | `PlacementRegion.Instance` | serializada |
+| Catálogo aberto, navegando | `UINavigatorNew` | **um por vez** |
+| Posicionar / mover | `PlacementRegion.Instance` | **um por vez** |
+| Todo o resto do jogo | por jogador | **livre** |
+
+Um segundo jogador que tente abrir o catálogo enquanto o outro o usa é **recusado de forma visível e
+não destrutiva** (`CATALOG_BUSY reason=single-ui-navigator` + marcador "em uso por"). Ele continua
+andando, interagindo e com o próprio HUD.
+
+Não existem dois catálogos navegáveis simultaneamente nesta build. Isso é uma limitação da
+arquitetura stock, não uma escolha de política, e não é simulada.
+
+## O que mantém o outro jogador jogando
+
+`OpenBuildMenu` termina com:
+
+```csharp
+HUD_Manager.Instance.Hide(Snap: false, 0);
+Time.timeScale = 0f;
+```
+
+Os dois são **globais**. O `timeScale = 0f` é o que congelava o segundo jogador por completo.
+
+- **Timescale**: um token por instância de menu. `EnforceTimeScaleTokens` devolve o valor capturado
+  enquanto houver token aberto, então o mundo continua andando para quem não está no catálogo. Com
+  um jogador só, o congelamento stock é preservado.
+- **HUD**: `HUD_Manager.Hide` é suprimido enquanto existe sessão cooperativa e os dois jogadores
+  estão presentes. O `Show` stock do handler de cancelamento não é tocado.
 
 ## Quem recebe o input
 

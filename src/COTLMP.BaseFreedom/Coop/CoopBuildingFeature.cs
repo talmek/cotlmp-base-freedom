@@ -126,6 +126,7 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         }
 
         PatchCatalogCoroutine(interactionType);
+        PatchHudLifecycle();
         PatchMenuLifecycle();
         PatchCursorLifecycle();
         BindConfirmationSignal();
@@ -143,6 +144,9 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         _context.Log.LogInfo(
             "[BF-BUILD] STARTED patched=" + _patchCount.ToString(CultureInfo.InvariantCulture) +
             " menu=" + (_catalogCorrelationBound ? "coroutine-context" : "region-only") +
+            " menuShow=" + (_menuShowScoped ? "bound" : "UNBOUND") +
+            " hud=" + (_hudScoped ? "coop-scoped" : "stock") +
+            " catalogs=one-at-a-time-single-ui-navigator" +
             " moveScope=" + (_placementLoopScoped ? "placement-loop" : "callback-only") +
             " owner=callback-scope " +
             "cursor=singleton-serialized-via-BuildCatalog " +
@@ -419,6 +423,54 @@ internal sealed class CoopBuildingFeature : ICoopFeature
     /// observable and can be bound to the session that opened it; <c>Hide</c> is what releases that
     /// menu's timescale token, and only that menu's.
     /// </summary>
+    /// <summary>
+    /// Keeps the shared HUD up while a cooperative catalogue is open.
+    ///
+    /// <c>OpenBuildMenu</c> ends with <c>HUD_Manager.Instance.Hide(Snap: false, 0)</c>. There is one
+    /// HUD for both players, so hiding it takes the other player's readouts away for something they
+    /// are not doing. With both players present the hide is skipped. The stock <c>Show</c> in the
+    /// cancel handler is untouched, so nothing depends on this patch to restore anything.
+    /// </summary>
+    private void PatchHudLifecycle()
+    {
+        Type? hudType = AccessTools.TypeByName("HUD_Manager");
+        MethodInfo? hide = hudType?.GetMethod("Hide", InstanceFlags);
+
+        if (hide == null)
+        {
+            OperationalLog.Detail(
+                _context.Log,
+                "[BF-BUILD] HUD_UNSCOPED reason=hud-manager-hide-missing behavior=stock-hud-hide");
+            return;
+        }
+
+        Patch(hide, nameof(HudHidePrefix), null);
+        _hudScoped = true;
+    }
+
+    private static bool HudHidePrefix()
+    {
+        CoopBuildingFeature? active = _active;
+
+        if (active == null ||
+            !active._started ||
+            active._sessions.Count == 0 ||
+            !active._context.Players.HasBothPlayers)
+        {
+            return true;
+        }
+
+        // A cooperative catalogue is open and both players are present: the free player keeps the
+        // HUD they are still using.
+        OperationalLog.Detail(
+            active._context.Log,
+            "[BF-BUILD] HUD_HIDE_SUPPRESSED sessions=" +
+            active._sessions.Count.ToString(CultureInfo.InvariantCulture) +
+            " behavior=other-player-keeps-hud");
+
+        return false;
+    }
+
     private void PatchMenuLifecycle()
     {
         Type? menuType = AccessTools.TypeByName(BuildMenuTypeName) ??
@@ -432,12 +484,37 @@ internal sealed class CoopBuildingFeature : ICoopFeature
             return;
         }
 
-        MethodInfo? show = menuType.GetMethod("Show", InstanceFlags, null, Type.EmptyTypes, null);
+        // UIBuildMenuController declares Show(StructureBrain.TYPES) and Show(List<TYPES>) but NO
+        // parameterless Show. The stock coroutine's `buildMenuInstance.Show()` therefore binds to
+        // UIMenuBase.Show(bool immediate = false) — one parameter, taking its default.
+        //
+        // Looking for Type.EmptyTypes returned null, so this patch was silently never applied: the
+        // catalogue was never bound to its session, no timescale token was ever opened, and the
+        // stock `Time.timeScale = 0f` at the end of OpenBuildMenu froze the whole world — which is
+        // what stopped the other player from moving. The 0.19.6 log proves it: patched=12, zero
+        // MENU_BOUND, zero TIMESCALE_SCOPE_ENTER.
+        //
+        // Resolved on the declaring type, as HarmonyX asks. Every menu in the game passes through
+        // it, so MenuShownFinalizer's first act is a scope check costing one comparison.
+        MethodInfo? show = menuType.GetMethod(
+            "Show",
+            InstanceFlags,
+            binder: null,
+            types: new[] { typeof(bool) },
+            modifiers: null);
+
         MethodInfo? hide = menuType.GetMethod("Hide", InstanceFlags);
 
         if (show != null)
         {
-            Patch(show, null, nameof(MenuShownFinalizer));
+            Patch(show.GetBaseDefinition(), null, nameof(MenuShownFinalizer));
+            _menuShowScoped = true;
+        }
+        else
+        {
+            _context.Log.LogWarning(
+                "[BF-BUILD] MENU_SHOW_UNSCOPED reason=show-bool-overload-missing " +
+                "behavior=no-menu-binding-no-timescale-token");
         }
 
         if (hide != null)
@@ -808,6 +885,32 @@ internal sealed class CoopBuildingFeature : ICoopFeature
             return true;
         }
 
+        // One catalogue at a time — a limit of the game, not a policy choice. UINavigatorNew is a
+        // singleton with a single _currentSelectable and a single UI input owner, so a second
+        // catalogue can be instantiated but never navigated: both windows would fight for the same
+        // focus. Refusing here is visible and destroys nothing; the other player keeps walking,
+        // keeps their HUD and keeps their own prompt.
+        foreach (KeyValuePair<BuilderSessionKey, BuilderSession> pair in active._sessions)
+        {
+            bool stale = !FollowerSceneGeneration.IsCurrent(pair.Value.Generation) ||
+                !UnityLiveness.IsAlive(pair.Value.Owner);
+
+            if (pair.Key.Slot == slot || stale)
+            {
+                continue;
+            }
+
+            active._refusals++;
+
+            active._context.Log.LogInfo(
+                "[BF-BUILD] CATALOG_BUSY owner=" + CoopPlayerRegistry.DescribeSlot(slot) +
+                " heldBy=" + CoopPlayerRegistry.DescribeSlot(pair.Key.Slot) +
+                " reason=single-ui-navigator behavior=other-player-keeps-playing");
+
+            active.ShowBusyHint(__instance, pair.Key.Slot);
+            return false;
+        }
+
         active._sessions[key] = new BuilderSession(
             key.RegionId,
             __instance,
@@ -860,6 +963,13 @@ internal sealed class CoopBuildingFeature : ICoopFeature
     /// </summary>
     private static void MenuShownFinalizer(object __instance)
     {
+        // This sits on UIMenuBase.Show(bool), so every menu in the game reaches it. Anything that is
+        // not the catalogue our own coroutine is opening right now leaves on this comparison.
+        if (!BuilderMenuCreationScope.IsActive)
+        {
+            return;
+        }
+
         _active?.BindMenuToPendingSession(__instance);
     }
 
@@ -1613,6 +1723,8 @@ internal sealed class CoopBuildingFeature : ICoopFeature
     private bool _catalogCorrelationBound;
     private bool _placementLoopScoped;
     private bool _menuCallbackScoped;
+    private bool _menuShowScoped;
+    private bool _hudScoped;
     private FieldInfo? _regionInstanceField;
     private FieldInfo? _regionCurrentModeField;
     private FieldInfo? _regionStructureToMoveField;
@@ -1671,6 +1783,11 @@ internal sealed class CoopBuildingFeature : ICoopFeature
 
         _timeScaleTokens[menuId] = new TimeScaleToken(
             menu, slot, _capturedTimeScale, FollowerSceneGeneration.Current);
+
+        // The stock coroutine sets Time.timeScale = 0f right after Show returns, i.e. after this
+        // finalizer. The Tick enforcement is what actually unfreezes the other player; enforcing
+        // here as well closes the gap when a freeze was already in place.
+        EnforceTimeScaleTokens();
 
         _context.Log.LogInfo(
             "[BF-BUILD] TIMESCALE_SCOPE_ENTER owner=" + CoopPlayerRegistry.DescribeSlot(slot) +
@@ -1782,6 +1899,16 @@ internal sealed class CoopBuildingFeature : ICoopFeature
             _context.TryGetFeature(out CoopOwnershipIndicatorFeature? indicators))
         {
             indicators!.RemovePublication(target);
+        }
+    }
+
+    /// <summary>Transient "in use by" marker for a refused player. Destroys nothing.</summary>
+    private void ShowBusyHint(object? target, CoopPlayerSlot holder)
+    {
+        if (target != null &&
+            _context.TryGetFeature(out CoopOwnershipIndicatorFeature? indicators))
+        {
+            indicators!.ShowBusyHint(target, holder, "catalog-busy");
         }
     }
 

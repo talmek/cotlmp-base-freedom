@@ -128,6 +128,11 @@ internal static class Program
         SessionHandoverP1ThenP2();
         SessionEndIsObservable();
 
+        MenuShowPatchTargetsTheOverloadTheGameCalls();
+        TimeScaleTokenIsWhatFreesTheOtherPlayer();
+        SharedHudSurvivesACooperativeCatalog();
+        SecondCatalogIsRefusedVisiblyNotDestructively();
+
         if (_failures > 0)
         {
             Console.Error.WriteLine($"Smoke tests failed: {_failures}");
@@ -2079,9 +2084,14 @@ internal static class Program
             sessions.Count == 1 && sessions.ContainsKey(p2) && !sessions.ContainsKey(p1),
             "after P1 leaves, the same sign holds only P2's session");
 
-        // Both open at once: two independent catalogues on one sign.
+        // The key still distinguishes two owners on one sign — that is what makes the hand-over
+        // exact. Whether a second catalogue may actually OPEN is a separate decision, taken in
+        // EnterPrefix, and it is refused: UINavigatorNew has a single _currentSelectable, so a
+        // second window could never be navigated.
         sessions[p1] = "browse";
-        Assert(sessions.Count == 2, "two catalogues may coexist on one Build sign");
+        Assert(
+            sessions.Count == 2,
+            "the session key must still tell two owners on one sign apart");
 
         // The scopes that carry an owner must all be empty between calls.
         BuilderMenuScope.Reset();
@@ -2108,6 +2118,90 @@ internal static class Program
         Assert(
             !build.Contains("OperationalLog.Detail(\n            _context.Log,\n            \"[BF-BUILD] SESSION_END"),
             "session end must not be hidden behind verbose logging");
+    }
+
+    // ---- 0.19.7: the catalogue actually binds, and the other player keeps playing ---------------
+
+    // UIBuildMenuController has no parameterless Show. The stock `buildMenuInstance.Show()` binds to
+    // UIMenuBase.Show(bool immediate = false), so looking for Type.EmptyTypes found nothing and the
+    // patch was never applied — no menu binding, no timescale token, world frozen for both players.
+    private static void MenuShowPatchTargetsTheOverloadTheGameCalls()
+    {
+        string build = ReadCode("Coop", "CoopBuildingFeature.cs");
+
+        Assert(
+            !build.Contains("GetMethod(\"Show\", InstanceFlags, null, Type.EmptyTypes, null)"),
+            "the parameterless Show lookup found nothing and must be gone");
+        Assert(
+            build.Contains("types: new[] { typeof(bool) }"),
+            "the patch must target Show(bool), the overload the stock coroutine calls");
+        Assert(
+            build.Contains("show.GetBaseDefinition()"),
+            "it must be applied to the declaring method, as HarmonyX requires");
+        Assert(
+            build.Contains("MENU_SHOW_UNSCOPED"),
+            "a missing overload must be reported, not silently skipped");
+        Assert(
+            build.Contains("if (!BuilderMenuCreationScope.IsActive)"),
+            "sitting on UIMenuBase.Show means every menu arrives; the guard must be first");
+        Assert(
+            build.Contains("menuShow=") && build.Contains("\"UNBOUND\""),
+            "the start log must state whether the Show patch bound");
+    }
+
+    private static void TimeScaleTokenIsWhatFreesTheOtherPlayer()
+    {
+        string build = ReadCode("Coop", "CoopBuildingFeature.cs");
+
+        Assert(
+            build.Contains("EnforceTimeScaleTokens();"),
+            "the stock Time.timeScale = 0f must be corrected while a token is open");
+        Assert(
+            build.IndexOf("EnterTimeScaleToken", StringComparison.Ordinal) <
+                build.LastIndexOf("EnforceTimeScaleTokens();", StringComparison.Ordinal),
+            "the token has to exist before anything is enforced");
+        Assert(
+            build.Contains("if (!_context.Players.HasBothPlayers"),
+            "with a single player the stock freeze is left exactly as it is");
+    }
+
+    private static void SharedHudSurvivesACooperativeCatalog()
+    {
+        string build = ReadCode("Coop", "CoopBuildingFeature.cs");
+
+        Assert(
+            build.Contains("HudHidePrefix"),
+            "OpenBuildMenu hides the one shared HUD; the free player must keep it");
+        Assert(
+            build.Contains("active._sessions.Count == 0") &&
+                build.Contains("!active._context.Players.HasBothPlayers"),
+            "the suppression only applies while a cooperative catalogue is open with two players");
+        Assert(
+            !build.Contains("HUD_Manager\").GetMethod(\"Show\""),
+            "the stock HUD Show must not be touched, so nothing depends on us to restore it");
+    }
+
+    private static void SecondCatalogIsRefusedVisiblyNotDestructively()
+    {
+        string build = ReadCode("Coop", "CoopBuildingFeature.cs");
+
+        Assert(
+            build.Contains("CATALOG_BUSY"),
+            "the second catalogue must be refused with a reason in the log");
+        Assert(
+            build.Contains("reason=single-ui-navigator"),
+            "the refusal must name the real cause: one navigator, one _currentSelectable");
+        Assert(
+            build.Contains("active.ShowBusyHint(__instance, pair.Key.Slot)"),
+            "the refused player must see who holds it");
+        Assert(
+            build.Contains("catalogs=one-at-a-time-single-ui-navigator"),
+            "the start log must not claim independent catalogues");
+
+        string config = ReadRepositoryFile("src", "COTLMP.BaseFreedom", "PluginConfig.cs");
+        Assert(
+            !config.Contains("cursores independentes"),
+            "the config description must not claim independent cursors either");
     }
 
     private static string ReadRepositoryFile(params string[] parts)
