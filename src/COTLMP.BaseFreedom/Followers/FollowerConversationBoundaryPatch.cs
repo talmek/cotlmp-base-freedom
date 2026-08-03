@@ -49,7 +49,7 @@ namespace COTLMP.BaseFreedom.Followers;
 /// </list>
 ///
 /// Everything else — quests, tutorials, level-up, rituals and scripted sequences — never opens a
-/// local session, so <see cref="FollowerInteractionRuntimeState.HasLocalConversation"/> is false and
+/// local session, so <see cref="FollowerInteractionRuntimeState.HasLocalRoutineScope"/> is false and
 /// every one of these patches falls straight through to the stock body.
 /// </summary>
 internal static class FollowerConversationBoundaryPatch
@@ -60,6 +60,8 @@ internal static class FollowerConversationBoundaryPatch
     private static MethodInfo? _setInactiveMethod;
     private static MethodInfo? _setStateForAllPlayersMethod;
     private static bool _resolved;
+    private static ManualLogSource? _log;
+    private static bool _engagedReported;
 
     /// <summary>
     /// Installs the boundary. Returns the methods that were patched so the caller can report the
@@ -68,6 +70,8 @@ internal static class FollowerConversationBoundaryPatch
     internal static IReadOnlyList<MethodBase> Install(Harmony harmony, ManualLogSource log)
     {
         List<MethodBase> patched = new(5);
+        _log = log;
+        _engagedReported = false;
 
         Type? gameManager = AccessTools.TypeByName("GameManager");
         if (gameManager == null)
@@ -151,20 +155,54 @@ internal static class FollowerConversationBoundaryPatch
     /// </summary>
     private static bool ConversationNewPrefix(object[] __args)
     {
-        if (!FollowerInteractionRuntimeState.HasLocalConversation())
+        if (!FollowerInteractionRuntimeState.HasLocalRoutineScope())
+        {
+            return true;
+        }
+
+        // The stock signature names the player this conversation belongs to. It is only honoured
+        // when that player actually owns a local session, so a quest the other player started keeps
+        // the stock global entry.
+        object? candidate = __args.Length > 3 ? __args[3] : null;
+        object? owner = FollowerInteractionRuntimeState.ResolveLocalOwner(candidate);
+        if (owner == null)
         {
             return true;
         }
 
         bool setPlayerInactive = __args.Length > 0 && __args[0] is true;
-        object? owner = FollowerInteractionRuntimeState.LocalConversationOwner();
-
-        if (setPlayerInactive && owner != null)
+        if (setPlayerInactive)
         {
             SetInactive(owner);
         }
 
+        ReportEngaged("conversation-new", owner);
         return false;
+    }
+
+    /// <summary>
+    /// One line the first time the boundary actually takes over in a session, so a runtime log
+    /// shows whether it engaged instead of only that it was installed. The 0.19.3 session could
+    /// only be diagnosed by spotting the stock <c>Debug.Log</c> from <c>OnConversationNext</c>.
+    /// </summary>
+    private static void ReportEngaged(string step, object? owner)
+    {
+        if (_engagedReported || _log == null)
+        {
+            return;
+        }
+
+        _engagedReported = true;
+        _log.LogInfo(
+            "[BF-FOLLOWER] CONVERSATION_BOUNDARY_ENGAGED step=" + step +
+            " owner=" + UnityLiveness.Describe(owner) +
+            " otherPlayer=active camera=shared");
+    }
+
+    /// <summary>Called when a local session ends, so the next one reports again.</summary>
+    internal static void ResetEngagedReport()
+    {
+        _engagedReported = false;
     }
 
     /// <summary>
@@ -173,7 +211,15 @@ internal static class FollowerConversationBoundaryPatch
     /// </summary>
     private static bool ConversationNextPrefix()
     {
-        return !FollowerInteractionRuntimeState.HasLocalConversation();
+        if (!FollowerInteractionRuntimeState.HasLocalRoutineScope())
+        {
+            return true;
+        }
+
+        // This is the call the 0.19.3 log caught running unguarded: the stock body logs
+        // "SPeaker game object added" right after clearing every camera target.
+        ReportEngaged("conversation-next", FollowerInteractionRuntimeState.ResolveLocalOwner(null));
+        return false;
     }
 
     /// <summary>
@@ -182,7 +228,7 @@ internal static class FollowerConversationBoundaryPatch
     /// </summary>
     private static bool ConversationEndPrefix(object[] __args)
     {
-        if (!FollowerInteractionRuntimeState.HasLocalConversation())
+        if (!FollowerInteractionRuntimeState.HasLocalRoutineScope())
         {
             return true;
         }
@@ -206,12 +252,12 @@ internal static class FollowerConversationBoundaryPatch
             return true;
         }
 
-        return !FollowerInteractionRuntimeState.HasLocalConversation();
+        return !FollowerInteractionRuntimeState.HasLocalRoutineScope();
     }
 
     private static bool RemoveAllFromCameraPrefix()
     {
-        return !FollowerInteractionRuntimeState.HasLocalConversation();
+        return !FollowerInteractionRuntimeState.HasLocalRoutineScope();
     }
 
     private static void EnsureResolved()

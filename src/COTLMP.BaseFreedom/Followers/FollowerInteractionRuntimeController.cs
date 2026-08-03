@@ -320,6 +320,82 @@ internal static class FollowerInteractionRuntimeState
         return IndependentFollowerInteractionController.Active?.LocalConversationSession?.Owner;
     }
 
+    /// <summary>
+    /// True while a routine follower interaction owned by a local player is in progress.
+    ///
+    /// This is the window the global conversation boundary has to cover, and it is wider than
+    /// <see cref="HasLocalConversation"/>: <c>_localConversationSession</c> is only set when the
+    /// stock conversation-play method is intercepted, and a routine command such as Pray never goes
+    /// through it — it calls <c>GameManager.OnConversationNext</c> directly to frame the follower.
+    /// The 0.19.3 session proved that: the wheel opened, the interaction logged
+    /// "SPeaker game object added", and every boundary prefix had fallen through to stock because
+    /// no local conversation had been registered.
+    ///
+    /// The eligibility matrix routes quests, tutorials, level-up, rituals and scripted sequences to
+    /// the stock path without ever creating a local session, so gating on the session is what keeps
+    /// those untouched.
+    /// </summary>
+    internal static bool HasLocalRoutineScope()
+    {
+        return HasLocalConversation() || HasLocalSession();
+    }
+
+    /// <summary>
+    /// Resolves the local owner this global call belongs to.
+    ///
+    /// <paramref name="candidate"/> is the <c>PlayerFarming</c> the stock method was given. It is
+    /// only accepted when that player actually owns a local session — a quest started by the other
+    /// player while a wheel is open must keep the stock global behaviour.
+    /// </summary>
+    internal static object? ResolveLocalOwner(object? candidate)
+    {
+        IndependentFollowerInteractionController? controller =
+            IndependentFollowerInteractionController.Active;
+        if (controller == null)
+        {
+            return null;
+        }
+
+        if (candidate != null)
+        {
+            foreach (FollowerLocalSession session in controller.Sessions)
+            {
+                if (!session.GlobalFallback && ReferenceEquals(session.Owner, candidate))
+                {
+                    return candidate;
+                }
+            }
+
+            return null;
+        }
+
+        // No player named: usable only when exactly one local session could have produced the call.
+        object? resolved = controller.LocalConversationSession?.Owner;
+        if (resolved != null)
+        {
+            return resolved;
+        }
+
+        int matches = 0;
+        foreach (FollowerLocalSession session in controller.Sessions)
+        {
+            if (session.GlobalFallback)
+            {
+                continue;
+            }
+
+            matches++;
+            if (matches > 1)
+            {
+                return null;
+            }
+
+            resolved = session.Owner;
+        }
+
+        return matches == 1 ? resolved : null;
+    }
+
     internal static bool IsLocalInteraction(object? interaction)
     {
         return interaction != null && FindSession(interaction) != null;

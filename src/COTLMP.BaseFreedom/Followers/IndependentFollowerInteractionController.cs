@@ -1718,6 +1718,12 @@ internal sealed class IndependentFollowerInteractionController : IDisposable
 
         _sessions.Remove(session.InteractionId);
 
+        if (_sessions.Count == 0)
+        {
+            // Next local interaction reports again whether the global boundary engaged.
+            FollowerConversationBoundaryPatch.ResetEngagedReport();
+        }
+
         _log.LogInfo(
             $"[BF-FOLLOWER] LOCAL_END owner={FormatUnityObject(session.Owner)} " +
             $"follower={FormatUnityObject(session.Follower)} reason={Sanitize(detail)} " +

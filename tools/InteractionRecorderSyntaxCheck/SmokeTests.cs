@@ -1843,7 +1843,7 @@ internal static class Program
 
     private static void ConversationBoundaryIsOwnerScoped()
     {
-        string source = ReadSource("Followers", "FollowerConversationBoundaryPatch.cs");
+        string source = ReadCode("Followers", "FollowerConversationBoundaryPatch.cs");
 
         Assert(
             source.Contains("OnConversationNew"),
@@ -1852,15 +1852,35 @@ internal static class Program
             source.Contains("OnConversationNext"),
             "and the one that clears the camera targets and adds only the speaker");
         Assert(
-            source.Contains("LocalConversationOwner()") && source.Contains("SetInactive(owner)"),
+            source.Contains("ResolveLocalOwner(") && source.Contains("SetInactive(owner)"),
             "only the owning player may be set inactive");
         Assert(
             source.Contains("RemoveAllFromCameraPrefix"),
             "the shared camera targets must survive a local conversation");
+        // The 0.19.3 runtime session proved the gate was too narrow: the wheel was open, the stock
+        // OnConversationNext ran ("SPeaker game object added" in the log) and every prefix had
+        // fallen through, because a routine command such as Pray never registers a local
+        // conversation — only a local session.
         Assert(
-            source.Contains("if (!FollowerInteractionRuntimeState.HasLocalConversation())") &&
-                source.Contains("return true;"),
-            "no local conversation means the stock body runs untouched");
+            !source.Contains("HasLocalConversation()"),
+            "the boundary must not gate on the conversation flag a routine command never sets");
+        Assert(
+            source.Contains("HasLocalRoutineScope()"),
+            "it must gate on the local routine session, which is the real window");
+        Assert(
+            source.Contains("ResolveLocalOwner(candidate)"),
+            "the owner must come from the player the stock call names, verified against a session");
+        Assert(
+            source.Contains("CONVERSATION_BOUNDARY_ENGAGED"),
+            "a runtime log must show the boundary engaging, not only that it was installed");
+
+        string state = ReadCode("Followers", "FollowerInteractionRuntimeController.cs");
+        Assert(
+            state.Contains("HasLocalConversation() || HasLocalSession()"),
+            "the routine scope covers both a local conversation and a plain local session");
+        Assert(
+            state.Contains("return matches == 1 ? resolved : null;"),
+            "with two local sessions and no named player the call must stay stock");
 
         string runtime = ReadSource("Followers", "FollowerInteractionRuntimeController.cs");
         Assert(
