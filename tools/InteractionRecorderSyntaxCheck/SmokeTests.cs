@@ -119,6 +119,9 @@ internal static class Program
         PerFrameFollowerPathsAreAllocationFree();
         DisableAllCoversTheCoreModules();
 
+        PingUsesEachPlayersOwnController();
+        PingKeyboardIsOnlyAFallback();
+
         if (_failures > 0)
         {
             Console.Error.WriteLine($"Smoke tests failed: {_failures}");
@@ -1905,6 +1908,66 @@ internal static class Program
         Assert(
             script.Contains("'IndependentPlanting'") && script.Contains("$coreModules"),
             "the core modules must be a named group, not silently bundled with the expansion");
+    }
+
+    // ---- 0.19.5: ping on the controller --------------------------------------------------------
+
+    private static void PingUsesEachPlayersOwnController()
+    {
+        string input = ReadCode("Coop", "CoopControllerInput.cs");
+
+        Assert(
+            input.Contains("\"Get\" + actionName + \"ButtonDown\""),
+            "the ping must read a stock gameplay action, not a raw device button");
+        Assert(
+            input.Contains("method.Invoke(gameplay, new[] { player })"),
+            "the read must pass the PlayerFarming, which is what routes it to that player's " +
+            "rewiredPlayer and tells P1 from P2");
+        Assert(
+            input.Contains("catch") && input.Contains("return false;"),
+            "a controller read must never throw into a gameplay frame");
+
+        string ping = ReadCode("Coop", "CoopPingFeature.cs");
+        Assert(
+            ping.Contains("CoopControllerInput.GetHeld(player)"),
+            "the trigger is a hold on the bound action");
+        Assert(
+            ping.Contains("CoopPlayerContracts.IsInFreeMovementState(player)"),
+            "a player in a menu, cutscene or dodge must not be able to ping");
+        Assert(
+            ping.Contains("state.Fired"),
+            "one press may place at most one ping");
+    }
+
+    private static void PingKeyboardIsOnlyAFallback()
+    {
+        string ping = ReadCode("Coop", "CoopPingFeature.cs");
+
+        Assert(
+            ping.Contains("_context.Config.PingKeyboardFallbackEnabled.Value"),
+            "the keyboard path must be behind its own switch");
+        Assert(
+            ping.IndexOf("PollControllerHold(CoopPlayerSlot.Player1", StringComparison.Ordinal) <
+                ping.IndexOf("LegacyKeyInput.GetKeyDown", StringComparison.Ordinal),
+            "the controller is the primary command; the keyboard comes after it");
+
+        string config = ReadRepositoryFile("src", "COTLMP.BaseFreedom", "PluginConfig.cs");
+        Assert(
+            config.Contains("\"PingControllerAction\"") &&
+                config.Contains("\"PingHoldSeconds\"") &&
+                config.Contains("\"PingKeyboardFallbackEnabled\""),
+            "the action, the hold time and the fallback must all be rebindable from the config");
+    }
+
+    private static string ReadRepositoryFile(params string[] parts)
+    {
+        string path = RepositoryRoot();
+        for (int index = 0; index < parts.Length; index++)
+        {
+            path = System.IO.Path.Combine(path, parts[index]);
+        }
+
+        return System.IO.File.ReadAllText(path);
     }
 
     /// <summary>

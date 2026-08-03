@@ -41,6 +41,9 @@ internal sealed class PluginConfig
         ConfigEntry<int> pingKeyPlayer1,
         ConfigEntry<int> pingKeyPlayer2,
         ConfigEntry<float> pingForwardDistance,
+        ConfigEntry<string> pingControllerAction,
+        ConfigEntry<float> pingHoldSeconds,
+        ConfigEntry<bool> pingKeyboardFallbackEnabled,
         ConfigEntry<bool> enhancedCameraEnabled,
         ConfigEntry<bool> offscreenIndicatorsEnabled,
         ConfigEntry<bool> softLeashEnabled,
@@ -89,6 +92,9 @@ internal sealed class PluginConfig
         PingKeyPlayer1 = pingKeyPlayer1;
         PingKeyPlayer2 = pingKeyPlayer2;
         PingForwardDistance = pingForwardDistance;
+        PingControllerAction = pingControllerAction;
+        PingHoldSeconds = pingHoldSeconds;
+        PingKeyboardFallbackEnabled = pingKeyboardFallbackEnabled;
         EnhancedCameraEnabled = enhancedCameraEnabled;
         OffscreenIndicatorsEnabled = offscreenIndicatorsEnabled;
         SoftLeashEnabled = softLeashEnabled;
@@ -138,6 +144,9 @@ internal sealed class PluginConfig
     internal ConfigEntry<int> PingKeyPlayer1 { get; }
     internal ConfigEntry<int> PingKeyPlayer2 { get; }
     internal ConfigEntry<float> PingForwardDistance { get; }
+    internal ConfigEntry<string> PingControllerAction { get; }
+    internal ConfigEntry<float> PingHoldSeconds { get; }
+    internal ConfigEntry<bool> PingKeyboardFallbackEnabled { get; }
     internal ConfigEntry<bool> EnhancedCameraEnabled { get; }
     internal ConfigEntry<bool> OffscreenIndicatorsEnabled { get; }
     internal ConfigEntry<bool> SoftLeashEnabled { get; }
@@ -198,6 +207,9 @@ internal sealed class PluginConfig
             config.Bind("Coop Ping", "PingKeyPlayer1", 289, "Tecla do Player 1 (código UnityEngine.KeyCode; 289 = F6)."),
             config.Bind("Coop Ping", "PingKeyPlayer2", 290, "Tecla do Player 2 (código UnityEngine.KeyCode; 290 = F7)."),
             config.Bind("Coop Ping", "PingForwardDistance", 3.0f, "Distância à frente do jogador usada quando nenhum alvo está sob o cursor de interação."),
+            config.Bind("Coop Ping", "PingControllerAction", "Bleat", "Ação de gameplay stock usada para o ping, lida do controle DAQUELE jogador. O nome é o miolo do par GetXButtonDown/GetXButtonHeld. Padrão Bleat (o balido): pressionar rápido continua balindo normalmente, segurar marca o ping. Alternativas seguras: TrackQuest, Relic."),
+            config.Bind("Coop Ping", "PingHoldSeconds", 0.45f, "Tempo de pressão longa para disparar o ping. Uma pressão curta mantém a ação stock intacta."),
+            config.Bind("Coop Ping", "PingKeyboardFallbackEnabled", true, "Mantém F6/F7 como atalho de diagnóstico. O comando principal é o controle."),
 
             config.Bind("Smart Camera", "EnhancedCameraEnabled", false, "Habilita os auxílios cooperativos de navegação sobre a câmera compartilhada. Não altera a matemática do zoom dinâmico."),
             config.Bind("Smart Camera", "OffscreenIndicatorsEnabled", true, "Mostra uma seta na borda apontando para o jogador que saiu da área visível."),

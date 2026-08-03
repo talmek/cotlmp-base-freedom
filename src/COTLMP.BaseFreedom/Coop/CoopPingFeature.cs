@@ -34,6 +34,9 @@ internal sealed class CoopPingFeature : ICoopFeature
     private PingMarker _player2;
     private Canvas? _canvas;
     private RectTransform? _canvasRect;
+    private bool _controllerBound;
+    private HoldState _player1Hold;
+    private HoldState _player2Hold;
     private bool _started;
 
     internal CoopPingFeature(BaseFreedomRuntimeContext context)
@@ -65,9 +68,27 @@ internal sealed class CoopPingFeature : ICoopFeature
 
         _started = true;
 
+        string action = _context.Config.PingControllerAction.Value;
+        _controllerBound = CoopControllerInput.BindAction(action) &&
+            CoopControllerInput.SupportsHold;
+
+        if (!_controllerBound)
+        {
+            _context.Log.LogWarning(
+                "[BF-PING] CONTROLLER_UNAVAILABLE action=" + BfText.Sanitize(action) +
+                " reason=" + BfText.Sanitize(CoopControllerInput.UnavailableReason ?? "no-hold-accessor") +
+                " behavior=keyboard-fallback-only");
+        }
+
         _context.Log.LogInfo(
-            "[BF-PING] STARTED input=" + _context.Config.PingKeyPlayer1.Value + "(P1)/" +
-            _context.Config.PingKeyPlayer2.Value + "(P2) duration=" +
+            "[BF-PING] STARTED input=" +
+            (_controllerBound
+                ? "hold-" + BfText.Sanitize(action) + "-" +
+                  Format(_context.Config.PingHoldSeconds.Value) + "s-per-controller"
+                : "controller-unavailable") +
+            " keyboardFallback=" + BfText.Bool(_context.Config.PingKeyboardFallbackEnabled.Value) +
+            "(" + _context.Config.PingKeyPlayer1.Value + "/" +
+            _context.Config.PingKeyPlayer2.Value + ") duration=" +
             Format(_context.Config.PingDurationSeconds.Value) +
             "s cooldown=" + Format(_context.Config.PingCooldownSeconds.Value) +
             "s visual=diamond+label+offscreen-arrow markers=pooled maxActive=2 " +
@@ -112,19 +133,90 @@ internal sealed class CoopPingFeature : ICoopFeature
 
         float now = Time.unscaledTime;
 
-        if (LegacyKeyInput.GetKeyDown(_context.Config.PingKeyPlayer1.Value))
-        {
-            TryPing(CoopPlayerSlot.Player1, now);
-        }
+        PollControllerHold(CoopPlayerSlot.Player1, ref _player1Hold, now);
+        PollControllerHold(CoopPlayerSlot.Player2, ref _player2Hold, now);
 
-        if (LegacyKeyInput.GetKeyDown(_context.Config.PingKeyPlayer2.Value))
+        if (_context.Config.PingKeyboardFallbackEnabled.Value)
         {
-            TryPing(CoopPlayerSlot.Player2, now);
+            // Diagnostic fallback only; both players normally use their controllers.
+            if (LegacyKeyInput.GetKeyDown(_context.Config.PingKeyPlayer1.Value))
+            {
+                TryPing(CoopPlayerSlot.Player1, now);
+            }
+
+            if (LegacyKeyInput.GetKeyDown(_context.Config.PingKeyPlayer2.Value))
+            {
+                TryPing(CoopPlayerSlot.Player2, now);
+            }
         }
 
         UnityCamera? camera = UnityCamera.main;
         UpdateMarker(ref _player1, camera, now);
         UpdateMarker(ref _player2, camera, now);
+    }
+
+    /// <summary>
+    /// Long press of the bound stock action on this player's own controller.
+    ///
+    /// A short press is left entirely alone, so the stock action — a bleat by default — still does
+    /// what it always did. Only holding past the threshold places a ping, and only once per press.
+    ///
+    /// The read goes through the player's own <c>rewiredPlayer</c>, so P1 and P2 are told apart by
+    /// the game's own binding rather than by a keyboard key, and the context gate means a player
+    /// inside a menu, a cutscene or a dodge cannot ping by accident.
+    /// </summary>
+    private void PollControllerHold(CoopPlayerSlot slot, ref HoldState state, float now)
+    {
+        if (!_controllerBound)
+        {
+            return;
+        }
+
+        object? player = _context.Players.GetPlayer(slot);
+        if (player == null)
+        {
+            state = default;
+            return;
+        }
+
+        if (!CoopControllerInput.GetHeld(player))
+        {
+            state = default;
+            return;
+        }
+
+        if (state.PressedAt <= 0.0f)
+        {
+            // Only start timing while the player is genuinely free: this is what keeps the stock
+            // action, menus and scripted sequences untouched.
+            if (!CoopPlayerContracts.IsInFreeMovementState(player))
+            {
+                return;
+            }
+
+            state = new HoldState(now, false);
+            return;
+        }
+
+        if (state.Fired || now - state.PressedAt < _context.Config.PingHoldSeconds.Value)
+        {
+            return;
+        }
+
+        state = new HoldState(state.PressedAt, true);
+        TryPing(slot, now);
+    }
+
+    private readonly struct HoldState
+    {
+        internal HoldState(float pressedAt, bool fired)
+        {
+            PressedAt = pressedAt;
+            Fired = fired;
+        }
+
+        internal float PressedAt { get; }
+        internal bool Fired { get; }
     }
 
     /// <summary>

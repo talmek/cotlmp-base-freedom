@@ -31,19 +31,51 @@ marcar um ponto arbitrário.
 
 ## Input
 
-`F6` (Player 1) e `F7` (Player 2), resolvidos por `LegacyKeyInput` com cache. Se
-`UnityEngine.Input` não estiver disponível, as teclas simplesmente não respondem e nada mais é
-afetado.
+**Comando principal: segurar o botão de balido (`Bleat`) no próprio controle.**
 
-Não foi mapeado nenhum botão de gamepad livre; teclado é o fallback documentado desta build.
+O jogo já roteia toda ação de gameplay por jogador através do Rewired:
 
-## Limitação conhecida
+```csharp
+public static RewiredGameplayInputSource Gameplay { get; }   // InputManager
+public bool GetBleatButtonDown(PlayerFarming playerFarming = null);
+public bool GetBleatButtonHeld(PlayerFarming playerFarming = null);
+```
 
-Nenhum botão livre de gamepad foi mapeado; o teclado é o único caminho de entrada desta build.
+Passar o `PlayerFarming` faz a leitura ir por `playerFarming.rewiredPlayer`, então **P1 e P2 são
+distinguidos pelo binding do próprio jogo** — sem teclado, sem adivinhar slot, e um remapeamento
+feito nas opções do jogo é respeitado automaticamente.
+
+Por que o balido:
+
+- já existe e já é por jogador em qualquer controle;
+- **pressão curta continua balindo normalmente** — só a pressão longa (`PingHoldSeconds`, padrão
+  0,45 s) coloca o ping, então nenhuma ação stock é perdida;
+- o efeito stock é um emote inofensivo, e o balido junto com o marcador lê bem como "ei, olha ali";
+- não colide com ataque, esquiva, interagir, cura, relíquia nem menu.
+
+Contexto: a contagem da pressão só começa com o jogador em movimento livre
+(`CoopPlayerContracts.IsInFreeMovementState`). Dentro de menu, diálogo, esquiva, ritual ou cutscene
+o ping não dispara. Uma pressão coloca no máximo um ping.
+
+Configuração (`[Coop Ping]`):
+
+| Chave | Padrão | O que faz |
+| --- | --- | --- |
+| `PingControllerAction` | `Bleat` | miolo do par `Get<X>ButtonDown`/`Get<X>ButtonHeld`. Alternativas seguras: `TrackQuest`, `Relic` |
+| `PingHoldSeconds` | `0.45` | tempo de pressão longa |
+| `PingKeyboardFallbackEnabled` | `true` | mantém `F6`/`F7` como atalho de diagnóstico |
+| `PingKeyPlayer1` / `PingKeyPlayer2` | `F6` / `F7` | teclas do fallback |
+
+Se a ação configurada não existir na build instalada, o log registra `CONTROLLER_UNAVAILABLE` com o
+motivo e o módulo passa a depender só do fallback de teclado.
+
+`F6`/`F7` continuam existindo, mas como diagnóstico — não como comando principal.
 
 ## Pendente de runtime
 
 - escala e altura do marcador na resolução real;
 - se a seta de borda aponta para onde o jogador espera em zooms extremos;
 - se o rótulo do alvo é legível e útil, ou apenas ruído;
+- se a pressão longa do balido não atrapalha quem balida com frequência;
+- se `PingHoldSeconds` = 0,45 s é confortável nos dois controles;
 - se `F6`/`F7` colidem com algum input stock ou de outro mod.
