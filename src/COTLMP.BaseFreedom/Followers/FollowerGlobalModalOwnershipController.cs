@@ -1208,6 +1208,13 @@ internal sealed class FollowerGlobalModalOwnershipController : IDisposable
     private static bool IsLifecycleMethodName(string name)
     {
         return string.Equals(name, "OnHideStarted", StringComparison.Ordinal) ||
+
+            // UIFollowerSummaryMenuController declares exactly one close edge — OnHideCompleted —
+            // and nothing else. While this module patched the members it merely inherited from
+            // UIMenuBase, the summary was covered by accident; restricting the patch set to declared
+            // implementations left it with none, which the NO_SUMMARY_CLOSE_EDGE warning reported.
+            string.Equals(name, "OnHideCompleted", StringComparison.Ordinal) ||
+
             string.Equals(name, "OnDestroy", StringComparison.Ordinal) ||
             string.Equals(name, "OnDisable", StringComparison.Ordinal) ||
             string.Equals(name, "Close", StringComparison.Ordinal) ||
