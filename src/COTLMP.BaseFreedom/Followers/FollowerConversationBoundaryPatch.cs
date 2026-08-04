@@ -63,6 +63,9 @@ internal static class FollowerConversationBoundaryPatch
     private static ManualLogSource? _log;
     private static bool _engagedReported;
 
+    /// <summary>True once ConversationNewPrefix has taken over the current conversation.</summary>
+    private static bool _boundaryEngaged;
+
     /// <summary>
     /// Installs the boundary. Returns the methods that were patched so the caller can report the
     /// count; an unavailable contract leaves the stock path untouched.
@@ -72,6 +75,7 @@ internal static class FollowerConversationBoundaryPatch
         List<MethodBase> patched = new(5);
         _log = log;
         _engagedReported = false;
+        _boundaryEngaged = false;
 
         Type? gameManager = AccessTools.TypeByName("GameManager");
         if (gameManager == null)
@@ -160,13 +164,18 @@ internal static class FollowerConversationBoundaryPatch
             return true;
         }
 
-        // The stock signature names the player this conversation belongs to. It is only honoured
-        // when that player actually owns a local session, so a quest the other player started keeps
-        // the stock global entry.
+        // The named player is not necessarily the one who interacted. interaction_FollowerInteraction
+        // calls GameManager.OnConversationNew() with no arguments, and the stock overload then fills
+        // in PlayerFarming.Instance — the lamb — even when the interaction belongs to the other
+        // player. Honouring only the named player therefore declined exactly the case this boundary
+        // exists for, and the stock body froze BOTH players and showed the letterbox.
         object? candidate = __args.Length > 3 ? __args[3] : null;
-        object? owner = FollowerInteractionRuntimeState.ResolveLocalOwner(candidate);
+        object? owner = FollowerInteractionRuntimeState.ResolveLocalOwner(candidate) ??
+            FollowerInteractionRuntimeState.ResolveLocalOwner(null);
+
         if (owner == null)
         {
+            // Ambiguous: two local sessions and no usable name. Stock, and the end stays stock too.
             return true;
         }
 
@@ -176,6 +185,11 @@ internal static class FollowerConversationBoundaryPatch
             SetInactive(owner);
         }
 
+        // From here the boundary owns this conversation. Only a boundary that opened may close: the
+        // stock entry shows the letterbox, hides the HUD and freezes the allies, and only the stock
+        // exit undoes those. Taking over one side and not the other left LetterBox.IsPlaying true
+        // forever, which makes Interactor.IsInStateToInteract false for every player.
+        _boundaryEngaged = true;
         ReportEngaged("conversation-new", owner);
         return false;
     }
@@ -199,11 +213,6 @@ internal static class FollowerConversationBoundaryPatch
             " otherPlayer=active camera=shared");
     }
 
-    /// <summary>Called when a local session ends, so the next one reports again.</summary>
-    internal static void ResetEngagedReport()
-    {
-        _engagedReported = false;
-    }
 
     /// <summary>
     /// <c>OnConversationNext</c> clears every camera target and adds only the speaker. That is what
@@ -211,35 +220,46 @@ internal static class FollowerConversationBoundaryPatch
     /// </summary>
     private static bool ConversationNextPrefix()
     {
-        if (!FollowerInteractionRuntimeState.HasLocalRoutineScope())
+        // Only for a conversation this boundary opened. Skipping the camera framing of a stock
+        // conversation would leave that conversation half-applied.
+        if (!_boundaryEngaged || !FollowerInteractionRuntimeState.HasLocalRoutineScope())
         {
             return true;
         }
 
-        // This is the call the 0.19.3 log caught running unguarded: the stock body logs
-        // "SPeaker game object added" right after clearing every camera target.
         ReportEngaged("conversation-next", FollowerInteractionRuntimeState.ResolveLocalOwner(null));
         return false;
     }
 
     /// <summary>
-    /// The matching exit. The stock body restores state for all players, ends the camera mode and
-    /// hides the letterbox — none of which a local conversation ever applied.
+    /// The matching exit, and only for a conversation this boundary actually opened.
+    ///
+    /// The stock exit is what calls <c>LetterBox.Hide</c>, <c>UnFreezeAllies</c> and
+    /// <c>CameraSetConversationMode(false)</c>. When the stock entry ran — because the boundary
+    /// declined it — those are the only things that undo it, so skipping the exit left
+    /// <c>LetterBox.IsPlaying</c> true and every player unable to interact.
     /// </summary>
     private static bool ConversationEndPrefix(object[] __args)
     {
-        if (!FollowerInteractionRuntimeState.HasLocalRoutineScope())
+        if (!_boundaryEngaged)
         {
+            // The stock opened this conversation; the stock has to close it.
             return true;
         }
+
+        _boundaryEngaged = false;
 
         bool setPlayerToIdle = __args.Length == 0 || __args[0] is not false;
         if (setPlayerToIdle)
         {
-            // Both players are already in their own states; this only releases the owner from the
-            // InActive the entry put them in.
+            // Releases the owner from the InActive the boundary's own entry applied.
             SetStateForAllPlayers();
         }
+
+        _log?.LogInfo(
+            "[BF-FOLLOWER] CONVERSATION_BOUNDARY_RELEASED setPlayerToIdle=" +
+            Text.Bool(setPlayerToIdle) +
+            " players=restored letterbox=never-shown hud=never-hidden");
 
         return false;
     }
@@ -252,13 +272,27 @@ internal static class FollowerConversationBoundaryPatch
             return true;
         }
 
-        return !FollowerInteractionRuntimeState.HasLocalRoutineScope();
+        return !(_boundaryEngaged && FollowerInteractionRuntimeState.HasLocalRoutineScope());
     }
 
     private static bool RemoveAllFromCameraPrefix()
     {
-        return !FollowerInteractionRuntimeState.HasLocalRoutineScope();
+        return !(_boundaryEngaged && FollowerInteractionRuntimeState.HasLocalRoutineScope());
     }
+
+    /// <summary>
+    /// Hard reset. A local session ending, a scene boundary or teardown must never leave the
+    /// boundary believing it still owns a conversation, or the next stock exit would be skipped.
+    /// </summary>
+    internal static void Reset()
+    {
+        _boundaryEngaged = false;
+        _engagedReported = false;
+        _boundaryEngaged = false;
+    }
+
+    /// <summary>True while this boundary owns the conversation currently running.</summary>
+    internal static bool IsEngaged => _boundaryEngaged;
 
     private static void EnsureResolved()
     {

@@ -133,6 +133,11 @@ internal static class Program
         SharedHudSurvivesACooperativeCatalog();
         SecondCatalogIsRefusedVisiblyNotDestructively();
 
+        ConversationBoundaryOnlyClosesWhatItOpened();
+        UnnamedConversationResolvesTheLocalOwner();
+        BoundaryStateIsClearedOnSessionEnd();
+        BuildPatchesAreInertWithoutACatalog();
+
         if (_failures > 0)
         {
             Console.Error.WriteLine($"Smoke tests failed: {_failures}");
@@ -2202,6 +2207,87 @@ internal static class Program
         Assert(
             !config.Contains("cursores independentes"),
             "the config description must not claim independent cursors either");
+    }
+
+    // ---- 0.19.8: the conversation boundary must be symmetric -----------------------------------
+
+    // The freeze: interaction_FollowerInteraction calls GameManager.OnConversationNew() with no
+    // arguments, so the stock overload fills in PlayerFarming.Instance — the lamb. When the
+    // interaction belonged to the other player the entry prefix declined and the STOCK body ran,
+    // freezing both players and showing the letterbox. The exit prefix, gated only on the local
+    // scope, then skipped the stock exit — so LetterBox.Hide and UnFreezeAllies never ran and
+    // Interactor.IsInStateToInteract stayed false for everyone.
+    private static void ConversationBoundaryOnlyClosesWhatItOpened()
+    {
+        string source = ReadCode("Followers", "FollowerConversationBoundaryPatch.cs");
+
+        Assert(
+            source.Contains("_boundaryEngaged = true;"),
+            "the entry must record that it took the conversation over");
+        Assert(
+            source.Contains("if (!_boundaryEngaged)") && source.Contains("return true;"),
+            "the exit must hand back to stock when the entry declined");
+        Assert(
+            source.Contains("_boundaryEngaged && FollowerInteractionRuntimeState.HasLocalRoutineScope()"),
+            "the camera prefixes must also act only on a conversation the boundary owns");
+        Assert(
+            !source.Contains("private static bool ConversationEndPrefix(object[] __args)\n    {\n        if (!FollowerInteractionRuntimeState.HasLocalRoutineScope())"),
+            "the exit must no longer be gated on the scope alone");
+        Assert(
+            source.Contains("CONVERSATION_BOUNDARY_RELEASED"),
+            "the release must be observable in the log");
+    }
+
+    private static void UnnamedConversationResolvesTheLocalOwner()
+    {
+        string source = ReadCode("Followers", "FollowerConversationBoundaryPatch.cs");
+
+        Assert(
+            source.Contains("ResolveLocalOwner(candidate) ??") &&
+                source.Contains("ResolveLocalOwner(null)"),
+            "an unnamed conversation must fall back to the single local session's owner");
+
+        string state = ReadCode("Followers", "FollowerInteractionRuntimeController.cs");
+        Assert(
+            state.Contains("return matches == 1 ? resolved : null;"),
+            "with two local sessions and no name it must stay ambiguous, and therefore stock");
+    }
+
+    private static void BoundaryStateIsClearedOnSessionEnd()
+    {
+        string source = ReadCode("Followers", "FollowerConversationBoundaryPatch.cs");
+        Assert(
+            source.Contains("internal static void Reset()") &&
+                source.Contains("_boundaryEngaged = false;"),
+            "a hard reset must exist so a stale engagement cannot skip the next stock exit");
+
+        string controller = ReadCode("Followers", "IndependentFollowerInteractionController.cs");
+        Assert(
+            controller.Contains("FollowerConversationBoundaryPatch.Reset();"),
+            "the last local session ending must clear it");
+    }
+
+    // The 0.19.7 build patches reach every menu and every HUD hide in the game. With no catalogue
+    // bound they must do nothing at all.
+    private static void BuildPatchesAreInertWithoutACatalog()
+    {
+        string build = ReadCode("Coop", "CoopBuildingFeature.cs");
+
+        Assert(
+            build.Contains("if (!BuilderMenuCreationScope.IsActive)"),
+            "a menu shown outside the builder coroutine must leave immediately");
+        Assert(
+            build.Contains("active._sessions.Count == 0"),
+            "HUD hide must stay stock while no cooperative catalogue exists");
+        Assert(
+            build.Contains("if (_timeScaleTokens.Count == 0)") ||
+                build.Contains("_timeScaleTokens.Count == 0"),
+            "the timescale enforcement must be a no-op without a token");
+
+        // And the guards must precede any state change in those two paths.
+        int guard = build.IndexOf("if (!BuilderMenuCreationScope.IsActive)", StringComparison.Ordinal);
+        int bind = build.IndexOf("BindMenuToPendingSession(__instance)", StringComparison.Ordinal);
+        Assert(guard >= 0 && bind > guard, "the scope guard must run before any binding");
     }
 
     private static string ReadRepositoryFile(params string[] parts)

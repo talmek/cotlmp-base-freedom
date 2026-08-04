@@ -1721,7 +1721,7 @@ internal sealed class IndependentFollowerInteractionController : IDisposable
         if (_sessions.Count == 0)
         {
             // Next local interaction reports again whether the global boundary engaged.
-            FollowerConversationBoundaryPatch.ResetEngagedReport();
+            FollowerConversationBoundaryPatch.Reset();
         }
 
         _log.LogInfo(
