@@ -46,7 +46,12 @@ internal sealed class CoopBuildingFeature : ICoopFeature
 {
     private const string PlacementRegionInteractionTypeName = "Interaction_PlacementRegion";
     private const string PlacementRegionTypeName = "PlacementRegion";
-    private const string BuildMenuTypeName = "Lamb.UI.Buildmenu.UIBuildMenuController";
+    /// <summary>
+    /// Real name from the decompiled sources: <c>namespace Lamb.UI.BuildMenu;</c> — capital M. The
+    /// previous constant spelled it "Buildmenu", so AccessTools.TypeByName warned about a type that
+    /// does not exist and the short-name fallback is what actually resolved it.
+    /// </summary>
+    private const string BuildMenuTypeName = "Lamb.UI.BuildMenu.UIBuildMenuController";
 
     private const BindingFlags InstanceFlags =
         BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
@@ -471,18 +476,75 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         return false;
     }
 
+    /// <summary>
+    /// Resolves a menu lifecycle method on the type that actually declares it.
+    ///
+    /// <c>GetMethod</c> on the concrete controller returns the inherited member reflected through
+    /// the derived type, which is what HarmonyX rejects with "you should only patch implemented
+    /// methods". Walking up to the declaring type gives the method Harmony wants, and registering
+    /// it makes a second module patching the same target visible instead of silent.
+    /// </summary>
+    private MethodInfo? ResolveDeclaredMenuMethod(Type menuType, string name, Type[] signature)
+    {
+        MethodInfo? candidate = menuType.GetMethod(
+            name,
+            InstanceFlags,
+            binder: null,
+            types: signature,
+            modifiers: null);
+
+        if (candidate == null)
+        {
+            _context.Log.LogWarning(
+                "[BF-BUILD] MENU_METHOD_MISSING method=" + name +
+                " type=" + menuType.FullName + " behavior=that-step-stays-stock");
+            return null;
+        }
+
+        MethodInfo declared = candidate.DeclaringType == menuType
+            ? candidate
+            : candidate.DeclaringType?.GetMethod(
+                name,
+                InstanceFlags | BindingFlags.DeclaredOnly,
+                binder: null,
+                types: signature,
+                modifiers: null) ?? candidate;
+
+        if (!HarmonyPatchTargets.TryRegister(
+                declared,
+                out HarmonyPatchTargets.TargetRejection rejection))
+        {
+            _context.Log.LogWarning(
+                "[BF-BUILD] MENU_METHOD_REJECTED method=" +
+                HarmonyPatchTargets.Describe(declared) +
+                " reason=" + rejection + " behavior=that-step-stays-stock");
+            return null;
+        }
+
+        OperationalLog.Detail(
+            _context.Log,
+            "[BF-BUILD] MENU_METHOD_TARGET " + HarmonyPatchTargets.Describe(declared) +
+            " scope=" + (declared.DeclaringType == menuType ? "concrete" : "base-with-guard"));
+
+        return declared;
+    }
+
     private void PatchMenuLifecycle()
     {
-        Type? menuType = AccessTools.TypeByName(BuildMenuTypeName) ??
-            AccessTools.TypeByName("UIBuildMenuController");
+        // Exact name only. A broad fallback could bind a different menu controller entirely, and
+        // this module then attributes the wrong window to a builder session.
+        Type? menuType = AccessTools.TypeByName(BuildMenuTypeName);
 
         if (menuType == null)
         {
-            OperationalLog.Detail(
-                _context.Log,
-                "[BF-BUILD] MENU_UNSCOPED reason=build-menu-type-missing");
+            _context.Log.LogWarning(
+                "[BF-BUILD] START_FAILED reason=build-menu-type-missing expected=" +
+                BuildMenuTypeName + " behavior=stock-building");
             return;
         }
+
+        _context.Log.LogInfo(
+            "[BF-BUILD] MENU_TYPE_RESOLVED type=" + menuType.FullName);
 
         // UIBuildMenuController declares Show(StructureBrain.TYPES) and Show(List<TYPES>) but NO
         // parameterless Show. The stock coroutine's `buildMenuInstance.Show()` therefore binds to
@@ -494,20 +556,16 @@ internal sealed class CoopBuildingFeature : ICoopFeature
         // what stopped the other player from moving. The 0.19.6 log proves it: patched=12, zero
         // MENU_BOUND, zero TIMESCALE_SCOPE_ENTER.
         //
-        // Resolved on the declaring type, as HarmonyX asks. Every menu in the game passes through
-        // it, so MenuShownFinalizer's first act is a scope check costing one comparison.
-        MethodInfo? show = menuType.GetMethod(
-            "Show",
-            InstanceFlags,
-            binder: null,
-            types: new[] { typeof(bool) },
-            modifiers: null);
-
-        MethodInfo? hide = menuType.GetMethod("Hide", InstanceFlags);
+        // Both are declared on UIMenuBase and UIBuildMenuController does not override either, so
+        // there is no concrete target to reach: this is deliberately a base-type patch. Resolving
+        // it on the declaring type is what removes the HarmonyX warning, and both handlers begin
+        // with a guard so an unrelated menu costs one comparison.
+        MethodInfo? show = ResolveDeclaredMenuMethod(menuType, "Show", new[] { typeof(bool) });
+        MethodInfo? hide = ResolveDeclaredMenuMethod(menuType, "Hide", new[] { typeof(bool) });
 
         if (show != null)
         {
-            Patch(show.GetBaseDefinition(), null, nameof(MenuShownFinalizer));
+            Patch(show, null, nameof(MenuShownFinalizer));
             _menuShowScoped = true;
         }
         else
@@ -1033,7 +1091,15 @@ internal sealed class CoopBuildingFeature : ICoopFeature
 
     private static void MenuHiddenFinalizer(object __instance)
     {
-        _active?.OnMenuHidden(__instance);
+        // Declared on UIMenuBase, so every menu in the game arrives here. Anything this module never
+        // registered leaves on the dictionary lookup inside OnMenuHidden; nothing else is touched.
+        CoopBuildingFeature? active = _active;
+        if (active == null || active._menuToSession.Count == 0)
+        {
+            return;
+        }
+
+        active.OnMenuHidden(__instance);
     }
 
     private void OnMenuHidden(object menu)

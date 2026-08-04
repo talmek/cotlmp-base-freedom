@@ -18,6 +18,7 @@
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Plugin.cs" Link="Plugin.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\PluginConfig.cs" Link="PluginConfig.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\RuntimeEnvironmentValidator.cs" Link="RuntimeEnvironmentValidator.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\HarmonyPatchTargets.cs" Link="HarmonyPatchTargets.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Camera\BaseCameraZoomController.cs" Link="BaseCameraZoomController.cs" />
     <!--
       RuntimeDiagnostics, FocusedRuntimeDiagnostics and DiagnosticTypeCatalog are deliberately left

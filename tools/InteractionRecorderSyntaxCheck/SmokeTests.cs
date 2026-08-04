@@ -138,6 +138,12 @@ internal static class Program
         BoundaryStateIsClearedOnSessionEnd();
         BuildPatchesAreInertWithoutACatalog();
 
+        PatchTargetsMustBeDeclaredImplementations();
+        PatchTargetsAreRegisteredOnlyOnce();
+        LifecycleLoopsUseDeclaredOnly();
+        BuildMenuTypeNameMatchesTheGame();
+        MissingExternalCotlmpIsSupported();
+
         if (_failures > 0)
         {
             Console.Error.WriteLine($"Smoke tests failed: {_failures}");
@@ -2138,11 +2144,11 @@ internal static class Program
             !build.Contains("GetMethod(\"Show\", InstanceFlags, null, Type.EmptyTypes, null)"),
             "the parameterless Show lookup found nothing and must be gone");
         Assert(
-            build.Contains("types: new[] { typeof(bool) }"),
+            build.Contains("ResolveDeclaredMenuMethod(menuType, \"Show\", new[] { typeof(bool) })"),
             "the patch must target Show(bool), the overload the stock coroutine calls");
         Assert(
-            build.Contains("show.GetBaseDefinition()"),
-            "it must be applied to the declaring method, as HarmonyX requires");
+            build.Contains("MENU_METHOD_TARGET"),
+            "the resolved target and its scope must be recorded");
         Assert(
             build.Contains("MENU_SHOW_UNSCOPED"),
             "a missing overload must be reported, not silently skipped");
@@ -2288,6 +2294,170 @@ internal static class Program
         int guard = build.IndexOf("if (!BuilderMenuCreationScope.IsActive)", StringComparison.Ordinal);
         int bind = build.IndexOf("BindMenuToPendingSession(__instance)", StringComparison.Ordinal);
         Assert(guard >= 0 && bind > guard, "the scope guard must run before any binding");
+    }
+
+    // ---- 0.19.9: Harmony targets and startup warnings ------------------------------------------
+
+    private abstract class LifecycleBase
+    {
+        public virtual void Show(bool immediate = false)
+        {
+        }
+
+        public virtual void Hide(bool immediate = false)
+        {
+        }
+
+        protected virtual void OnHideStarted()
+        {
+        }
+
+        public abstract void MustOverride();
+    }
+
+    private sealed class LifecycleDerived : LifecycleBase
+    {
+        // Overrides Show, inherits Hide, and implements the abstract member.
+        public override void Show(bool immediate = false)
+        {
+        }
+
+        public override void MustOverride()
+        {
+        }
+    }
+
+    private static void PatchTargetsMustBeDeclaredImplementations()
+    {
+        HarmonyPatchTargets.Reset();
+
+        System.Reflection.BindingFlags flags =
+            System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.Public |
+            System.Reflection.BindingFlags.NonPublic;
+
+        System.Reflection.MethodInfo? show = typeof(LifecycleDerived).GetMethod("Show", flags);
+        System.Reflection.MethodInfo? hide = typeof(LifecycleDerived).GetMethod("Hide", flags);
+        System.Reflection.MethodInfo? abstractMember =
+            typeof(LifecycleBase).GetMethod("MustOverride", flags);
+
+        Assert(
+            HarmonyPatchTargets.IsDeclaredImplementation(show, typeof(LifecycleDerived)),
+            "an override declared by the concrete type is a valid target");
+        Assert(
+            !HarmonyPatchTargets.IsDeclaredImplementation(hide, typeof(LifecycleDerived)),
+            "a member the concrete type only inherits must be refused — patching it installs on " +
+            "the base and reaches every subclass");
+        Assert(
+            HarmonyPatchTargets.IsDeclaredImplementation(hide, typeof(LifecycleBase)),
+            "and is a valid target on the type that declares it");
+        Assert(
+            !HarmonyPatchTargets.HasBody(abstractMember!),
+            "an abstract member has no body and can never be patched");
+    }
+
+    private static void PatchTargetsAreRegisteredOnlyOnce()
+    {
+        HarmonyPatchTargets.Reset();
+
+        System.Reflection.BindingFlags flags =
+            System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.Public |
+            System.Reflection.BindingFlags.NonPublic;
+
+        System.Reflection.MethodInfo show = typeof(LifecycleDerived).GetMethod("Show", flags)!;
+
+        Assert(
+            HarmonyPatchTargets.TryRegister(show, out HarmonyPatchTargets.TargetRejection first) &&
+                first == HarmonyPatchTargets.TargetRejection.None,
+            "the first module to claim a target gets it");
+        Assert(
+            !HarmonyPatchTargets.TryRegister(show, out HarmonyPatchTargets.TargetRejection second) &&
+                second == HarmonyPatchTargets.TargetRejection.Duplicate,
+            "a second module claiming the same target is refused, not silently double-patched");
+
+        Assert(
+            HarmonyPatchTargets.Describe(show).EndsWith("/1", StringComparison.Ordinal),
+            "the identity must include the parameter count, so overloads stay distinct");
+
+        HarmonyPatchTargets.Reset();
+        Assert(HarmonyPatchTargets.RegisteredCount == 0, "teardown clears the registry");
+    }
+
+    private static void LifecycleLoopsUseDeclaredOnly()
+    {
+        string modal = ReadCode("Followers", "FollowerGlobalModalOwnershipController.cs");
+
+        Assert(
+            !modal.Contains(".GetMethods(InstanceFlags)\n                         .Where(method => string.Equals(method.Name, \"Show\""),
+            "the selector Show loop must not pick up inherited members");
+        Assert(
+            modal.Contains("InstanceFlags | BindingFlags.DeclaredOnly"),
+            "the selector lifecycle loops must be DeclaredOnly");
+        Assert(
+            modal.Contains("HarmonyPatchTargets.IsDeclaredImplementation"),
+            "and must verify the declaring type before patching");
+        Assert(
+            modal.Contains("NO_SELECTOR_CLOSE_EDGE"),
+            "losing every close edge must be reported, not discovered later");
+
+        string planting = ReadCode("Planting", "IndependentPlantingController.cs");
+        Assert(
+            planting.Contains("FindDeclared(type, methodName, parameterCount)"),
+            "planting must prefer the concrete override");
+        Assert(
+            planting.Contains("METHOD_ON_BASE"),
+            "and must say so when it deliberately falls back to the declaring type");
+    }
+
+    private static void BuildMenuTypeNameMatchesTheGame()
+    {
+        string build = ReadCode("Coop", "CoopBuildingFeature.cs");
+
+        Assert(
+            build.Contains("\"Lamb.UI.BuildMenu.UIBuildMenuController\""),
+            "the namespace is Lamb.UI.BuildMenu — capital M — per the decompiled source");
+        Assert(
+            !build.Contains("Lamb.UI.Buildmenu"),
+            "the misspelled name made AccessTools.TypeByName warn about a type that never existed");
+        Assert(
+            !build.Contains("AccessTools.TypeByName(\"UIBuildMenuController\")"),
+            "the broad short-name fallback could bind a different menu controller");
+        Assert(
+            build.Contains("MENU_TYPE_RESOLVED"),
+            "the resolved type must be logged once");
+        Assert(
+            build.Contains("[BF-BUILD] START_FAILED reason=build-menu-type-missing"),
+            "a missing type must fail explicitly and leave building stock");
+    }
+
+    private static void MissingExternalCotlmpIsSupported()
+    {
+        string validator = ReadRepositoryFile(
+            "src", "COTLMP.BaseFreedom", "RuntimeEnvironmentValidator.cs");
+
+        Assert(
+            !validator.Contains("LogWarning(\n                \"No external COTLMP assembly"),
+            "a supported configuration must not be reported as a warning");
+        Assert(
+            validator.Contains("Running standalone on the game's native"),
+            "the log must state that the plugin is autonomous");
+
+        // Nothing outside the validator may reference the external package.
+        string[] modules =
+        {
+            "CoopPlayerRegistry.cs",
+            "CoopBuildingFeature.cs",
+            "CoopPingFeature.cs"
+        };
+
+        for (int index = 0; index < modules.Length; index++)
+        {
+            string source = ReadCode("Coop", modules[index]);
+            Assert(
+                !source.Contains("Multiplayer Expansion") && !source.Contains("Tarot Addon"),
+                "no module may depend on the external COTLMP assembly: " + modules[index]);
+        }
     }
 
     private static string ReadRepositoryFile(params string[] parts)

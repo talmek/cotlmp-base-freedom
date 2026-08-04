@@ -251,11 +251,27 @@ internal sealed class IndependentPlantingController : IDisposable
         string? postfixName,
         string? finalizerName)
     {
-        MethodInfo? method = type
-            .GetMethods(AllMethodFlags)
-            .FirstOrDefault(candidate =>
-                string.Equals(candidate.Name, methodName, StringComparison.Ordinal) &&
-                candidate.GetParameters().Length == parameterCount);
+        // Prefer the override the concrete selector declares. Without DeclaredOnly this returned the
+        // inherited UIMenuBase member reflected through the selector, which HarmonyX rejects and
+        // which would install the patch on the base — instrumenting every menu in the game.
+        MethodInfo? method = FindDeclared(type, methodName, parameterCount);
+
+        if (method == null)
+        {
+            // Not overridden here: walk up and patch the type that really declares it. That is a
+            // deliberate base patch, so it is reported rather than applied silently.
+            for (Type? current = type.BaseType; current != null && method == null; current = current.BaseType)
+            {
+                method = FindDeclared(current, methodName, parameterCount);
+            }
+
+            if (method != null)
+            {
+                _log.LogInfo(
+                    $"[BF-PLANT] METHOD_ON_BASE method={methodName} " +
+                    $"declaringType={method.DeclaringType?.FullName} requestedType={type.FullName}");
+            }
+        }
 
         if (method == null)
         {
@@ -263,7 +279,28 @@ internal sealed class IndependentPlantingController : IDisposable
             return;
         }
 
+        if (!HarmonyPatchTargets.TryRegister(
+                method,
+                out HarmonyPatchTargets.TargetRejection rejection))
+        {
+            _log.LogWarning(
+                $"[BF-PLANT] METHOD_REJECTED method={HarmonyPatchTargets.Describe(method)} " +
+                $"reason={rejection}");
+            return;
+        }
+
         Patch(method, prefixName, postfixName, finalizerName);
+    }
+
+    /// <summary>Method declared by this exact type, with a real body.</summary>
+    private static MethodInfo? FindDeclared(Type type, string methodName, int parameterCount)
+    {
+        return type
+            .GetMethods(AllMethodFlags | BindingFlags.DeclaredOnly)
+            .FirstOrDefault(candidate =>
+                string.Equals(candidate.Name, methodName, StringComparison.Ordinal) &&
+                candidate.GetParameters().Length == parameterCount &&
+                HarmonyPatchTargets.HasBody(candidate));
     }
 
     private void Patch(
