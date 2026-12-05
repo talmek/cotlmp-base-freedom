@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using BepInEx.Logging;
+using COTLMP.BaseFreedom.Followers;
 using HarmonyLib;
 using UnityEngine;
 
@@ -35,6 +36,8 @@ internal sealed class IndependentPlantingController : IDisposable
     private readonly ManualLogSource _log;
     private readonly PluginConfig _config;
     private readonly Dictionary<int, SelectorRegistration> _registrations = new();
+    private readonly List<int> _staleSelectorBuffer = new(4);
+    private readonly List<PlayerStateSnapshot> _stateSnapshotBuffer = new(4);
     private readonly List<MethodBase> _patchedMethods = new();
 
     private Type? _selectorType;
@@ -108,15 +111,23 @@ internal sealed class IndependentPlantingController : IDisposable
             return;
         }
 
-        int[] staleKeys = _registrations
-            .Where(pair => !IsUnityObjectAlive(pair.Value.Selector))
-            .Select(pair => pair.Key)
-            .ToArray();
-
-        foreach (int staleKey in staleKeys)
+        // Reusable buffer instead of a LINQ chain that allocated a closure, an iterator and an
+        // array every frame for a dictionary that holds at most two selectors.
+        _staleSelectorBuffer.Clear();
+        foreach (KeyValuePair<int, SelectorRegistration> pair in _registrations)
         {
-            _registrations.Remove(staleKey);
+            if (!IsUnityObjectAlive(pair.Value.Selector))
+            {
+                _staleSelectorBuffer.Add(pair.Key);
+            }
         }
+
+        for (int index = 0; index < _staleSelectorBuffer.Count; index++)
+        {
+            _registrations.Remove(_staleSelectorBuffer[index]);
+        }
+
+        _staleSelectorBuffer.Clear();
     }
 
     public void Dispose()
@@ -439,7 +450,9 @@ internal sealed class IndependentPlantingController : IDisposable
             return HideCallState.Empty;
         }
 
-        var snapshots = new List<PlayerStateSnapshot>();
+        // Runs on the confirm/close critical path. The buffer is reused, and the state array is
+        // only materialised when another owner actually has a live selector to protect.
+        _stateSnapshotBuffer.Clear();
 
         foreach (SelectorRegistration registration in _registrations.Values)
         {
@@ -450,7 +463,7 @@ internal sealed class IndependentPlantingController : IDisposable
 
             if (TryReadCurrentState(registration.Owner, out object? stateValue, out FieldInfo? currentStateField, out object? stateMachine))
             {
-                snapshots.Add(new PlayerStateSnapshot(
+                _stateSnapshotBuffer.Add(new PlayerStateSnapshot(
                     registration.OwnerId,
                     registration.Owner,
                     stateMachine!,
@@ -459,9 +472,14 @@ internal sealed class IndependentPlantingController : IDisposable
             }
         }
 
-        return snapshots.Count == 0
-            ? HideCallState.Empty
-            : new HideCallState(snapshots);
+        if (_stateSnapshotBuffer.Count == 0)
+        {
+            return HideCallState.Empty;
+        }
+
+        PlayerStateSnapshot[] snapshots = _stateSnapshotBuffer.ToArray();
+        _stateSnapshotBuffer.Clear();
+        return new HideCallState(snapshots);
     }
 
     private void RestoreOtherOwnerStates(HideCallState state)

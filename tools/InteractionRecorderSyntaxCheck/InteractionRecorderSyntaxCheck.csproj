@@ -4,13 +4,45 @@
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
+    <!-- Executable so the pure-logic smoke tests in SmokeTests.cs can be run by CI. -->
+    <OutputType>Exe</OutputType>
+    <StartupObject>COTLMP.BaseFreedom.SmokeTests.Program</StartupObject>
   </PropertyGroup>
 
   <ItemGroup>
+    <!--
+      Entry point, configuration and camera are compiled here too. Before 0.14.0 they were listed in
+      the workflow's path filter but never actually built, so a controller that was declared and not
+      instantiated, a wrong Awake ordering, a broken Dispose or a camera regression all passed CI.
+    -->
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Plugin.cs" Link="Plugin.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\PluginConfig.cs" Link="PluginConfig.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\RuntimeEnvironmentValidator.cs" Link="RuntimeEnvironmentValidator.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Camera\BaseCameraZoomController.cs" Link="BaseCameraZoomController.cs" />
+    <!--
+      RuntimeDiagnostics, FocusedRuntimeDiagnostics and DiagnosticTypeCatalog are deliberately left
+      out: compiling them would require a near-complete Camera / GameObject / Rewired stub surface,
+      and they are opt-in diagnostic paths that are disabled by default. Keeping them out is what
+      stops the stubs from turning into a copy of the game.
+    -->
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerSessionRuntime.cs" Link="FollowerSessionRuntime.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerSceneTransitionController.cs" Link="FollowerSceneTransitionController.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Diagnostics\InteractionRecorder.cs" Link="InteractionRecorder.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Diagnostics\TargetedMethodTracer.cs" Link="TargetedMethodTracer.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Planting\IndependentPlantingController.cs" Link="IndependentPlantingController.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Planting\IndependentPlantingNavigationControllerV2.cs" Link="IndependentPlantingNavigationControllerV2.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Planting\IndependentPlantingLayoutController.cs" Link="IndependentPlantingLayoutController.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\IndependentFollowerInteractionController.cs" Link="IndependentFollowerInteractionController.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerLocalScopePolicy.cs" Link="FollowerLocalScopePolicy.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerRoutineScopeConfigurator.cs" Link="FollowerRoutineScopeConfigurator.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerTutorialEligibilityPatch.cs" Link="FollowerTutorialEligibilityPatch.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionEligibilityController.cs" Link="FollowerInteractionEligibilityController.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionRuntimeController.cs" Link="FollowerInteractionRuntimeController.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionWheelLayoutController.cs" Link="FollowerInteractionWheelLayoutController.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerWheelCloseLayoutRetentionController.cs" Link="FollowerWheelCloseLayoutRetentionController.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionRadialIsolationController.cs" Link="FollowerInteractionRadialIsolationController.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerConversationSerializationController.cs" Link="FollowerConversationSerializationController.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerGlobalModalOwnershipController.cs" Link="FollowerGlobalModalOwnershipController.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionBaseOwnerGuardPatch.cs" Link="FollowerInteractionBaseOwnerGuardPatch.cs" />
   </ItemGroup>
 </Project>

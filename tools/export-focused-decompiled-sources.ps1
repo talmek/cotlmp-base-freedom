@@ -51,24 +51,12 @@ $targetFileNames = @(
     'PlayerFarming.cs',
     'StateMachine.cs',
     'CoopManager.cs',
+    'InputManager.cs',
+    'RewiredUIInputSource.cs',
+    'GeneralInputSource.cs',
 
-    # Planting and seed-selection entry points.
+    # Validated planting reference implementation.
     'FarmPlot.cs',
-    'CropController.cs',
-    'Interaction_SiloSeeder.cs',
-    'Interaction_StructureMenu.cs',
-
-    # Plant confirmation pipeline and possible synchronous hotspots.
-    'ResourceCustomTarget.cs',
-    'Inventory.cs',
-    'InventoryItem.cs',
-    'Structures_FarmerPlot.cs',
-    'StructureBrain.cs',
-    'Structure.cs',
-    'ObjectiveManager.cs',
-    'AudioManager.cs',
-
-    # Item-selector ownership and menu lifecycle.
     'UIItemSelectorOverlayController.cs',
     'UIManager.cs',
     'UIMenuBase.cs',
@@ -77,24 +65,42 @@ $targetFileNames = @(
     'GenericInventoryItem.cs',
     'UIInventoryItem.cs',
     'UIMenuControlPrompts.cs',
-
-    # Navigation and player-specific UI input.
     'UINavigatorNew.cs',
     'UINavigator.cs',
     'IMMSelectable.cs',
     'MMButton.cs',
-    'InputManager.cs',
-    'RewiredUIInputSource.cs',
-    'GeneralInputSource.cs',
     'CoopIndicatorIcon.cs',
 
-    # Followers and global conversation camera.
+    # Primary follower interaction and follower state.
     'interaction_FollowerInteraction.cs',
-    'CameraFollowTarget.cs',
-    'MMUIDialogWindow.cs',
+    'Follower.cs',
+    'FollowerBrain.cs',
+    'FollowerInfo.cs',
+    'FollowerTask.cs',
+    'FollowerThought.cs',
+    'FollowerThoughts.cs',
+    'FollowerCommands.cs',
+    'FollowerCommandGroup.cs',
+    'FollowerCommandGroups.cs',
+    'FollowerCommandFinal.cs',
+
+    # Follower wheel and local command UI candidates.
+    'FollowerInteractionWheel.cs',
+    'FollowerInteractionWheelItem.cs',
+    'UIFollowerInteractionWheelController.cs',
+    'InteractionWheel.cs',
+    'InteractionWheelItem.cs',
+    'RadialControllerNonUI.cs',
     'MMRadialLayoutGroup.cs',
     'MMUIRadialGraphic.cs',
-    'RadialControllerNonUI.cs'
+
+    # Conversation, dialogue and cinematic ownership.
+    'MMConversation.cs',
+    'Conversation.cs',
+    'ConversationAction.cs',
+    'LetterBox.cs',
+    'MMUIDialogWindow.cs',
+    'CameraFollowTarget.cs'
 )
 
 if (Test-Path -LiteralPath $OutputDirectory) {

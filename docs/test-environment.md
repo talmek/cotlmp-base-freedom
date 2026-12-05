@@ -11,8 +11,8 @@
 
 - Jogo: Cult of the Lamb
 - Plataforma: Steam
-- Versão do jogo: PREENCHER
-- Sistema operacional: Windows
+- Unity: 2022.3.62.7762112 (lido do `Cult Of The Lamb.exe` e do cabeçalho do BepInEx)
+- Sistema operacional: Windows 11 Pro
 - Arquitetura: x64
 
 ## Modding
@@ -20,12 +20,29 @@
 - Mod principal: COTLMP QOL FIXES
 - Versão do mod: 3.1
 - Data do pacote: 2026-07-10
-- Versão do BepInEx: PREENCHER
-- Instalação aparentemente gerenciada pelo Vortex; confirmar durante o primeiro teste
+- BepInEx: 5.4.23.4 (confirmado no cabeçalho do `LogOutput.log`)
+- Instalação gerenciada pelo Vortex (confirmado: `__folder_managed_by_vortex` em `BepInEx/config` e
+  `vortex.deployment.bepinex-plugin.json` em `BepInEx/plugins`)
+
+Plugins COTLMP implantados junto com o Base Freedom:
+
+- `COTLMP - Multiplayer Expansion.dll`
+- `COTLMP - Enemy Spawn Scaling.dll`
+- `COTLMP - Room Size Scaling.dll`
+- `COTLMP - Tarot Addon.dll`
+
+O `Assembly-CSharp.dll` do jogo é pré-modificado pelo pacote, e não há assembly COTLMP separada
+carregada em runtime. Por isso o aviso `No external COTLMP assembly was detected` do
+`RuntimeEnvironmentValidator` é esperado neste layout e não indica falha de instalação.
+
+O Vortex pode desimplantar esses plugins entre sessões. Se apenas o `COTLMP.BaseFreedom` estiver em
+`BepInEx/plugins`, o ambiente **não** é comparável a sessões anteriores e o teste deve ser refeito
+após reimplantar.
 
 ## Multiplayer
 
-- Quantidade máxima de jogadores: 4
+- Limite suportado pelo Base Freedom: **2 owners simultâneos** em interações com seguidores e
+  seletores de plantio (`MaximumConcurrentLocalSessions = 2`)
 - Controles utilizados: PREENCHER
 - Steam Remote Play: PREENCHER
 - Parsec: PREENCHER
