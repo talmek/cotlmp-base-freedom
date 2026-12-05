@@ -50,4 +50,6 @@ See the [bootstrap guide](docs/bootstrap-guide.md), [technical documentation](do
 
 Third-party assemblies, assets, saves, decompiled sources, generated metadata and raw diagnostics must remain local. This is an unofficial project, not affiliated with the game developer or publisher. Third-party rights remain with their respective holders.
 
-**Publication status:** source licensing and historical distribution review are pending. This README does not grant an open-source license.
+## License
+
+Original project code and documentation for which the project contributors hold the necessary rights are available under the [MIT License](LICENSE). Cult of the Lamb, Unity, BepInEx, Harmony, COTLMP and other third-party components retain their respective licenses and rights. This license does not authorize redistribution of third-party game files, mods or materials. Obtain required dependencies separately from their authorized sources.

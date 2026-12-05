@@ -108,7 +108,9 @@ Este repositório não versiona:
 
 Referências de terceiros, fontes decompiladas, metadados gerados, saves e diagnósticos brutos devem permanecer locais e ignorados pelo Git. O plugin é independente e não oficial; os direitos do jogo e dos mods pertencem aos respectivos titulares.
 
-**Publicação:** licença do código e revisão do histórico pendentes. Este README não concede licença open source.
+## Licença
+
+O código e a documentação originais do projeto sobre os quais os colaboradores detêm os direitos necessários estão disponíveis sob a [licença MIT](LICENSE). Cult of the Lamb, Unity, BepInEx, Harmony, COTLMP e outros componentes de terceiros mantêm suas respectivas licenças e direitos. A licença não autoriza a redistribuição de arquivos do jogo, mods ou materiais de terceiros. Obtenha as dependências separadamente de suas fontes autorizadas.
 
 ## Estrutura
 
