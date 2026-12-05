@@ -32,11 +32,20 @@ $managedFiles = @(
     'Assembly-CSharp.dll',
     'UnityEngine.dll',
     'UnityEngine.CoreModule.dll',
+    'UnityEngine.UIModule.dll',
     'UnityEngine.UI.dll',
+    'UnityEngine.TextRenderingModule.dll',
+    'UnityEngine.Physics2DModule.dll',
     'Unity.TextMeshPro.dll',
     'Rewired_Core.dll',
     'DOTween.dll',
     'spine-unity.dll'
+)
+
+$requiredManagedFiles = @(
+    'Assembly-CSharp.dll',
+    'UnityEngine.CoreModule.dll',
+    'UnityEngine.UIModule.dll'
 )
 
 function Copy-ReferenceFile {
@@ -63,7 +72,7 @@ function Copy-ReferenceFile {
 }
 
 foreach ($file in $managedFiles) {
-    $optional = $file -notin @('Assembly-CSharp.dll', 'UnityEngine.CoreModule.dll')
+    $optional = $file -notin $requiredManagedFiles
     $null = Copy-ReferenceFile -SourceDirectory $managedSource -TargetDirectory $managedTarget -FileName $file -Optional:$optional
 }
 

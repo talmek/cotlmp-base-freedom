@@ -89,7 +89,7 @@ Select-String `
 Mensagens esperadas:
 
 ```text
-Carregando COTLMP Base Freedom v0.6.0.
+Carregando COTLMP Base Freedom v0.19.10.
 Assemblies COTLMP detectadas: ...
 COTLMP Base Freedom carregado com sucesso.
 ```

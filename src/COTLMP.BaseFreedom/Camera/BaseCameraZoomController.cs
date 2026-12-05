@@ -11,6 +11,8 @@ namespace COTLMP.BaseFreedom.Camera;
 internal sealed class BaseCameraZoomController : IDisposable
 {
     private const float PollIntervalSeconds = 0.05f;
+    private const float MinimumRebindBackoffSeconds = 0.25f;
+    private const float MaximumRebindBackoffSeconds = 4.0f;
     private const float VerticalSpreadWeight = 1.15f;
     private const float StatusLogIntervalSeconds = 2.0f;
     private const string BaseScenePrefix = "Base Biome";
@@ -27,6 +29,7 @@ internal sealed class BaseCameraZoomController : IDisposable
 
     private float _nextPollAt;
     private float _lastPollAt;
+    private float _rebindBackoffSeconds;
     private float _nextStatusLogAt;
     private MonoBehaviour? _cameraController;
     private FieldInfo? _minimumZoomField;
@@ -169,6 +172,7 @@ internal sealed class BaseCameraZoomController : IDisposable
                 _originalMinimumZoom = minimumZoom;
                 _originalMaximumZoom = maximumZoom;
                 _originalValuesCaptured = true;
+                _rebindBackoffSeconds = 0.0f;
                 _warnedControllerMissing = false;
                 _warnedFieldsMissing = false;
 
@@ -185,12 +189,21 @@ internal sealed class BaseCameraZoomController : IDisposable
             }
         }
 
+        // Resources.FindObjectsOfTypeAll is a full object-graph scan. While the controller is bound
+        // this method exits on the first comparison, but a scene without CameraFollowTarget used to
+        // rescan every 0.05 s forever. Back off progressively instead; a scene change resets the
+        // interval through ClearBinding.
+        _rebindBackoffSeconds = _rebindBackoffSeconds <= 0.0f
+            ? MinimumRebindBackoffSeconds
+            : Mathf.Min(MaximumRebindBackoffSeconds, _rebindBackoffSeconds * 2.0f);
+        _nextPollAt = Time.unscaledTime + _rebindBackoffSeconds;
+
         if (!_warnedControllerMissing)
         {
             _warnedControllerMissing = true;
             _log.LogWarning(
                 $"[BF-CAMERA] CameraFollowTarget ativo não encontrado em {Sanitize(activeScene.name)}. " +
-                "A câmera dinâmica aguardará o próximo ciclo.");
+                $"Nova busca em até {MaximumRebindBackoffSeconds.ToString("0.#", CultureInfo.InvariantCulture)}s.");
         }
 
         return false;
@@ -315,6 +328,8 @@ internal sealed class BaseCameraZoomController : IDisposable
 
     private void ClearBinding()
     {
+        // A scene change is the one event that justifies searching again immediately.
+        _rebindBackoffSeconds = 0.0f;
         _cameraController = null;
         _minimumZoomField = null;
         _maximumZoomField = null;

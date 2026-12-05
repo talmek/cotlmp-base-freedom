@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using BepInEx.Logging;
+using COTLMP.BaseFreedom.Followers;
 using HarmonyLib;
 using UnityEngine;
 
@@ -35,6 +36,8 @@ internal sealed class IndependentPlantingController : IDisposable
     private readonly ManualLogSource _log;
     private readonly PluginConfig _config;
     private readonly Dictionary<int, SelectorRegistration> _registrations = new();
+    private readonly List<int> _staleSelectorBuffer = new(4);
+    private readonly List<PlayerStateSnapshot> _stateSnapshotBuffer = new(4);
     private readonly List<MethodBase> _patchedMethods = new();
 
     private Type? _selectorType;
@@ -101,6 +104,65 @@ internal sealed class IndependentPlantingController : IDisposable
             "scope=plant-and-fertiliser-selector-lifecycle");
     }
 
+    /// <summary>
+    /// Read-only view of one registered selector, published for the ownership indicator feature so
+    /// it does not have to reflect over this controller's private registry.
+    /// </summary>
+    internal readonly struct SelectorView
+    {
+        internal SelectorView(object selector, object owner, string context, int selectorId)
+        {
+            Selector = selector;
+            Owner = owner;
+            Context = context;
+            SelectorId = selectorId;
+        }
+
+        internal object Selector { get; }
+        internal object Owner { get; }
+        internal string Context { get; }
+        internal int SelectorId { get; }
+    }
+
+    /// <summary>Typed access for sibling features; replaces private-field reflection.</summary>
+    internal static IndependentPlantingController? Active => _active;
+
+    /// <summary>
+    /// Fills <paramref name="buffer"/> with the selectors that are currently alive and active.
+    /// The caller owns the buffer, so nothing is allocated per call.
+    /// </summary>
+    internal void EnumerateActiveSelectors(List<SelectorView> buffer)
+    {
+        buffer.Clear();
+
+        foreach (SelectorRegistration registration in _registrations.Values)
+        {
+            if (!IsSelectorActive(registration.Selector) ||
+                !IsUnityObjectAlive(registration.Owner))
+            {
+                continue;
+            }
+
+            buffer.Add(new SelectorView(
+                registration.Selector,
+                registration.Owner,
+                registration.Context,
+                registration.SelectorId));
+        }
+    }
+
+    /// <summary>Owning player of a selector, or null when it is not one of ours.</summary>
+    internal object? TryGetSelectorOwner(object? selector)
+    {
+        int selectorId = GetObjectId(selector!);
+        if (selectorId == 0 || !_registrations.TryGetValue(selectorId, out SelectorRegistration? registration))
+        {
+            return null;
+        }
+
+        return IsUnityObjectAlive(registration.Owner) ? registration.Owner : null;
+    }
+
     internal void Tick()
     {
         if (!_started || _registrations.Count == 0)
@@ -108,15 +170,23 @@ internal sealed class IndependentPlantingController : IDisposable
             return;
         }
 
-        int[] staleKeys = _registrations
-            .Where(pair => !IsUnityObjectAlive(pair.Value.Selector))
-            .Select(pair => pair.Key)
-            .ToArray();
-
-        foreach (int staleKey in staleKeys)
+        // Reusable buffer instead of a LINQ chain that allocated a closure, an iterator and an
+        // array every frame for a dictionary that holds at most two selectors.
+        _staleSelectorBuffer.Clear();
+        foreach (KeyValuePair<int, SelectorRegistration> pair in _registrations)
         {
-            _registrations.Remove(staleKey);
+            if (!IsUnityObjectAlive(pair.Value.Selector))
+            {
+                _staleSelectorBuffer.Add(pair.Key);
+            }
         }
+
+        for (int index = 0; index < _staleSelectorBuffer.Count; index++)
+        {
+            _registrations.Remove(_staleSelectorBuffer[index]);
+        }
+
+        _staleSelectorBuffer.Clear();
     }
 
     public void Dispose()
@@ -181,11 +251,27 @@ internal sealed class IndependentPlantingController : IDisposable
         string? postfixName,
         string? finalizerName)
     {
-        MethodInfo? method = type
-            .GetMethods(AllMethodFlags)
-            .FirstOrDefault(candidate =>
-                string.Equals(candidate.Name, methodName, StringComparison.Ordinal) &&
-                candidate.GetParameters().Length == parameterCount);
+        // Prefer the override the concrete selector declares. Without DeclaredOnly this returned the
+        // inherited UIMenuBase member reflected through the selector, which HarmonyX rejects and
+        // which would install the patch on the base — instrumenting every menu in the game.
+        MethodInfo? method = FindDeclared(type, methodName, parameterCount);
+
+        if (method == null)
+        {
+            // Not overridden here: walk up and patch the type that really declares it. That is a
+            // deliberate base patch, so it is reported rather than applied silently.
+            for (Type? current = type.BaseType; current != null && method == null; current = current.BaseType)
+            {
+                method = FindDeclared(current, methodName, parameterCount);
+            }
+
+            if (method != null)
+            {
+                _log.LogInfo(
+                    $"[BF-PLANT] METHOD_ON_BASE method={methodName} " +
+                    $"declaringType={method.DeclaringType?.FullName} requestedType={type.FullName}");
+            }
+        }
 
         if (method == null)
         {
@@ -193,7 +279,28 @@ internal sealed class IndependentPlantingController : IDisposable
             return;
         }
 
+        if (!HarmonyPatchTargets.TryRegister(
+                method,
+                out HarmonyPatchTargets.TargetRejection rejection))
+        {
+            _log.LogWarning(
+                $"[BF-PLANT] METHOD_REJECTED method={HarmonyPatchTargets.Describe(method)} " +
+                $"reason={rejection}");
+            return;
+        }
+
         Patch(method, prefixName, postfixName, finalizerName);
+    }
+
+    /// <summary>Method declared by this exact type, with a real body.</summary>
+    private static MethodInfo? FindDeclared(Type type, string methodName, int parameterCount)
+    {
+        return type
+            .GetMethods(AllMethodFlags | BindingFlags.DeclaredOnly)
+            .FirstOrDefault(candidate =>
+                string.Equals(candidate.Name, methodName, StringComparison.Ordinal) &&
+                candidate.GetParameters().Length == parameterCount &&
+                HarmonyPatchTargets.HasBody(candidate));
     }
 
     private void Patch(
@@ -439,7 +546,9 @@ internal sealed class IndependentPlantingController : IDisposable
             return HideCallState.Empty;
         }
 
-        var snapshots = new List<PlayerStateSnapshot>();
+        // Runs on the confirm/close critical path. The buffer is reused, and the state array is
+        // only materialised when another owner actually has a live selector to protect.
+        _stateSnapshotBuffer.Clear();
 
         foreach (SelectorRegistration registration in _registrations.Values)
         {
@@ -450,7 +559,7 @@ internal sealed class IndependentPlantingController : IDisposable
 
             if (TryReadCurrentState(registration.Owner, out object? stateValue, out FieldInfo? currentStateField, out object? stateMachine))
             {
-                snapshots.Add(new PlayerStateSnapshot(
+                _stateSnapshotBuffer.Add(new PlayerStateSnapshot(
                     registration.OwnerId,
                     registration.Owner,
                     stateMachine!,
@@ -459,9 +568,14 @@ internal sealed class IndependentPlantingController : IDisposable
             }
         }
 
-        return snapshots.Count == 0
-            ? HideCallState.Empty
-            : new HideCallState(snapshots);
+        if (_stateSnapshotBuffer.Count == 0)
+        {
+            return HideCallState.Empty;
+        }
+
+        PlayerStateSnapshot[] snapshots = _stateSnapshotBuffer.ToArray();
+        _stateSnapshotBuffer.Clear();
+        return new HideCallState(snapshots);
     }
 
     private void RestoreOtherOwnerStates(HideCallState state)

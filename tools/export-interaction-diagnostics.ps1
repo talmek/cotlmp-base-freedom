@@ -46,9 +46,46 @@ else {
     @()
 }
 
+# Marker set kept in sync with the operational logs. BF-FOLLOWER-TRANSITION, BF-FOLLOWER-NAVIGATOR
+# and BF-PLANT-PERF were added in 0.14.0; the failure markers are listed explicitly so a rename of a
+# BF prefix cannot silently drop them from the export.
 $relevantLines = @($sessionLines | Where-Object {
-    $_ -match '\[BF-INTERACT\]|\[BF-METHOD\]|\[BF-CAMERA\]|\[BF-INPUT\]|\[BF-PLANT\]|\[BF-PLANT-NAV\]|\[BF-PLANT-LAYOUT\]|COTLMP Base Freedom|Exception|Error|Warning'
+    $_ -match '\[BF-INTERACT\]|\[BF-METHOD\]|\[BF-CAMERA\]|\[BF-INPUT\]|\[BF-PLANT(?:-[A-Z-]+)?\]|\[BF-FOLLOWER(?:-[A-Z-]+)?\]|COTLMP Base Freedom' -or
+    $_ -match '\[BF-COOP\]|\[BF-RECOVERY\]|\[BF-OWNER\]|\[BF-PROMPT\]|\[BF-BUILD\]|\[BF-WORK\]|\[BF-PING\]|\[BF-RESERVATION\]' -or
+    $_ -match 'START_FAILED|PATCH_FAILED|HIDE_FAILED|CANCEL_FAILED|OWNER_SCOPE_FAILED|SERIALIZE_FAILED|PIN_FAILED|PIN_SKIPPED|ABORT_FAILED|STOCK_CLOSE_FAILED|RECOVERY_FAILED|RESERVATION_FAILED|TICK_FAILED|SCENE_RELEASE_FAILED|MARKER_FAILED' -or
+    $_ -match 'NAVIGATOR|SESSION_ABORT|SLOW_CONFIRM|BLOCK_SECOND_FOLLOWER|RECOVERY_TELEPORT' -or
+    $_ -match 'NullReferenceException|Exception|Error|Warning'
 })
+
+# Cheap state summary derived from the log lines already collected. No live scanning is performed.
+function Get-LastMarkerValue {
+    param(
+        [Parameter(Mandatory = $true)] [string]$Pattern,
+        [string]$Fallback = '<not observed>'
+    )
+
+    for ($index = $relevantLines.Count - 1; $index -ge 0; $index--) {
+        if ($relevantLines[$index] -match $Pattern) {
+            return $Matches[1]
+        }
+    }
+
+    return $Fallback
+}
+
+$summary = @(
+    'Session summary:',
+    "- Active features: $(Get-LastMarkerValue -Pattern 'EXPANSION_STARTED active=(\S+)' -Fallback '<expansion inactive>')",
+    "- Detected players: $(Get-LastMarkerValue -Pattern 'EXPANSION_STARTED .*players=(\d+)' -Fallback '<unknown>')",
+    "- Scene generation: $(Get-LastMarkerValue -Pattern 'COMPLETE generation=(\d+)' -Fallback '1')",
+    "- Transitions observed: $(@($relevantLines | Where-Object { $_ -match 'BF-FOLLOWER-TRANSITION\] BEGIN' }).Count)",
+    "- Recoveries applied: $(@($relevantLines | Where-Object { $_ -match 'BF-RECOVERY\] APPLIED' }).Count)",
+    "- Pings placed: $(@($relevantLines | Where-Object { $_ -match 'BF-PING\] PLACED' }).Count)",
+    "- Reservation sweeps: $(@($relevantLines | Where-Object { $_ -match 'BF-RESERVATION\] SWEPT' }).Count)",
+    "- Camera state: $(Get-LastMarkerValue -Pattern 'DYNAMIC_ZOOM .*appliedMaxZoom=(\S+)' -Fallback '<not applied>')",
+    "- Last navigator event: $(Get-LastMarkerValue -Pattern '(NAVIGATOR_RELEASE.*|SELECTABLE_DROPPED.*)$' -Fallback '<none>')",
+    ''
+)
 
 function Read-ConfigSection {
     param(
@@ -84,6 +121,7 @@ function Read-ConfigSection {
 $diagnosticsConfigSection = Read-ConfigSection -SectionName 'Diagnostics'
 $interactionConfigSection = Read-ConfigSection -SectionName 'Interaction Recorder'
 $plantingConfigSection = Read-ConfigSection -SectionName 'Independent Planting'
+$followerConfigSection = Read-ConfigSection -SectionName 'Independent Follower Interactions'
 
 $pluginDlls = @()
 if (Test-Path -LiteralPath $pluginsPath) {
@@ -105,6 +143,7 @@ $content = @(
     "GameFileVersion: $gameVersion",
     "SessionStartLogIndex: $sessionStartIndex",
     '',
+    $summary,
     'Installed relevant plugin DLLs:',
     ($pluginDlls | ForEach-Object { "- $_" }),
     '',
@@ -116,6 +155,9 @@ $content = @(
     '',
     'Independent Planting config:',
     $(if ($plantingConfigSection.Count -gt 0) { $plantingConfigSection } else { '<section not found>' }),
+    '',
+    'Independent Follower Interactions config:',
+    $(if ($followerConfigSection.Count -gt 0) { $followerConfigSection } else { '<section not found>' }),
     '',
     'Relevant session log lines:',
     $relevantLines

@@ -1,27 +1,39 @@
 # COTLMP Base Freedom
 
-An independent C# companion plugin for the Cult of the Lamb local multiplayer modding ecosystem. Its purpose is to make cooperative gameplay less restrictive by improving the base camera and giving players more independence during shared activities.
+Independent C# companion plugin for the Cult of the Lamb local multiplayer modding ecosystem. It aims to make everyday base interactions local to the player who initiated them while preserving original game callbacks, inventory, saves and lifecycle behavior.
 
 [Português (Brasil)](README.pt-BR.md)
 
-## Status
+## Status and scope
 
-The default branch contains version **0.6.0**, a development milestone with local in-game validation recorded in the project history. There is no published binary release. The two-player expansion (0.14.0 and 0.19.3 RC) remains in open pull requests and is not part of this version; the expansion has not been validated in a real two-player session. Three- and four-player support is an objective, not a verified capability of this plugin. This is not an online multiplayer implementation.
+Development version **0.19.10** (release candidate, no published binary). Designed for **two local players only**. It does not implement online multiplayer or claim support for three or four players. Requires a compatible, separately installed COTLMP multiplayer base and BepInEx. Optional third-party addons are not required by name.
 
-## Features in 0.6.0
+All gameplay features and diagnostic collectors are disabled by default. Historical in-game tests cover earlier camera, planting and follower-interaction milestones. The current cooperative expansion has automated validation reported by its development PRs but has not been validated in a real two-player session. Compatibility with current game and mod versions remains unverified.
 
-- Progressive camera zoom in the base, based on active player separation, with restoration of the original camera limits outside supported conditions.
-- Independent seed and fertiliser selectors for two local players, separate navigation and layout, and original inventory consumption and planting callbacks.
-- Optional runtime diagnostics and focused interaction recording for development.
-- Local build, installation and metadata analysis tools.
+## Features
 
-Camera, planting and diagnostics are disabled by default. A shared frame pause may occur when confirming planting; see [validation and known limitations](docs/independent-planting-final.md). The recorded results are historical and do not establish compatibility with newer game or mod versions.
+- **Base Camera:** progressive shared-camera zoom based on player separation in the base.
+- **Independent Planting:** per-player seed and fertiliser menus, with original callbacks and inventory consumption. A shared frame pause during confirmation is a known historical limitation.
+- **Independent Follower Interactions:** separate follower wheels for two players; global interfaces remain serialized to one owner. Special quests, tutorials and cinematics retain their original flow.
 
-## Build and install on Windows
+### Experimental cooperative expansion
 
-Prerequisites: a legally obtained installation of Cult of the Lamb, a working compatible BepInEx and COTLMP installation, PowerShell and the .NET SDK (8 or compatible). Back up saves before experimenting with mods. Close the game.
+| Module | Configuration section | Status |
+| --- | --- | --- |
+| Automatic recovery | Recovery | Runtime validation pending |
+| Cooperative ping | Coop Ping | Runtime validation pending |
+| Cooperative camera | Smart Camera | Runtime validation pending |
+| Area transitions | Area Transitions | Partial |
+| Ownership indicators | Ownership Indicators | Runtime validation pending |
+| Independent prompts | Independent Prompts | Runtime validation pending |
+| Cooperative building | Coop Building | Runtime validation pending |
+| Independent base work | Independent Base Work | Runtime validation pending |
 
-From the repository root, set the example path to your actual game installation:
+Building uses the game's singleton placement cursor; two simultaneous cursors are not supported. See the [test matrix](docs/coop-expansion-test-matrix.md) and [technical documentation index](docs/README.md). Enable features individually after baseline validation.
+
+## Build and install (Windows)
+
+Use a legally obtained game installation, compatible BepInEx and COTLMP, PowerShell and a .NET SDK compatible with the project. Back up saves and close the game. From the repository root, adjust the example installation path:
 
 ```powershell
 $GamePath = "C:\Games\Cult of the Lamb"
@@ -30,22 +42,12 @@ $GamePath = "C:\Games\Cult of the Lamb"
 .\tools\install-local.ps1 -GamePath $GamePath
 ```
 
-The build produces `artifacts/Release/COTLMP.BaseFreedom.dll`. Check the BepInEx log after launching. Enable the desired features individually in the plugin configuration only after verifying the baseline.
-
-```ini
-[Base Camera]
-Enabled = true
-
-[Independent Planting]
-Enabled = true
-```
-
-To uninstall, close the game and remove only the `BepInEx/plugins/COTLMP.BaseFreedom` directory from the game installation.
+The build produces `artifacts/Release/COTLMP.BaseFreedom.dll`. Check the BepInEx log, then enable desired features in `BepInEx/config/com.kauay.cotlmp.basefreedom.cfg`. To uninstall, close the game and remove only the plugin directory under `BepInEx/plugins/COTLMP.BaseFreedom`.
 
 ## Development and contributions
 
-See [bootstrap instructions](docs/bootstrap-guide.md), [camera validation](docs/base-camera-prototype.md) and [planting validation](docs/independent-planting-final.md). Report reproducible problems with game, BepInEx and COTLMP versions, player count and a minimal reproduction; remove personal information from logs before sharing.
+See the [bootstrap guide](docs/bootstrap-guide.md), [technical documentation](docs/README.md) and [validation matrix](docs/coop-expansion-test-matrix.md). Include game, mod and BepInEx versions, player count and reproduction steps when reporting issues. Remove personal information from diagnostics before sharing.
 
-Game assemblies, assets, saves, decompiled sources, generated metadata and raw diagnostics must remain local. This repository does not grant rights to the game or third-party mods. Cult of the Lamb belongs to its respective rights holders; this is an unofficial, independent plugin, not affiliated with the game developer or publisher.
+Third-party assemblies, assets, saves, decompiled sources, generated metadata and raw diagnostics must remain local. This is an unofficial project, not affiliated with the game developer or publisher. Third-party rights remain with their respective holders.
 
-**Publication status:** source licensing and historical distribution review are pending. No open-source license is granted by this README.
+**Publication status:** source licensing and historical distribution review are pending. This README does not grant an open-source license.
