@@ -1,7 +1,6 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
 using UnityEngine;
@@ -18,6 +17,7 @@ internal sealed class FollowerInteractionRuntimeController : IDisposable
 
     private readonly List<MethodBase> _patchedMethods = new();
     private readonly Dictionary<int, object> _executingInteractions = new();
+    private readonly List<int> _expiredBuffer = new(4);
     private bool _started;
 
     internal FollowerInteractionRuntimeController(Harmony harmony, ManualLogSource log)
@@ -80,16 +80,21 @@ internal sealed class FollowerInteractionRuntimeController : IDisposable
             typeof(FollowerInteractionRuntimeController),
             nameof(CommandExecutionPrefix),
             null,
-            null);
+            nameof(CommandExecutionFinalizer));
 
         PatchFollowerCloseMethods();
+
+        // The real global boundary: GameManager.OnConversationNew freezes every player and clears
+        // the camera targets. Neutralising MMConversation.isPlaying alone never stopped either.
+        _patchedMethods.AddRange(FollowerConversationBoundaryPatch.Install(_harmony, _log));
 
         _active = this;
         _started = _patchedMethods.Count > 0;
         _log.LogInfo(
             $"[BF-FOLLOWER] RUNTIME_SCOPE_STARTED patched={_patchedMethods.Count} " +
-            "cameraWait=local-bypass cameraConversation=shared " +
-            "commandLifetime=until-original-close resetMainPlayer=local-suppression");
+            "cameraWait=local-bypass cameraConversation=owner-scoped-boundary " +
+            "otherPlayer=stays-active commandLifetime=until-original-close " +
+            "resetMainPlayer=local-suppression");
     }
 
     internal void Tick()
@@ -99,13 +104,24 @@ internal sealed class FollowerInteractionRuntimeController : IDisposable
             return;
         }
 
-        foreach (KeyValuePair<int, object> pair in _executingInteractions.ToArray())
+        // Reusable buffer: this runs every frame while a command is executing, and ToArray()
+        // allocated a fresh array of the whole dictionary each time.
+        _expiredBuffer.Clear();
+
+        foreach (KeyValuePair<int, object> pair in _executingInteractions)
         {
             if (!FollowerInteractionRuntimeState.TryKeepSessionAlive(pair.Value))
             {
-                _executingInteractions.Remove(pair.Key);
+                _expiredBuffer.Add(pair.Key);
             }
         }
+
+        for (int index = 0; index < _expiredBuffer.Count; index++)
+        {
+            _executingInteractions.Remove(_expiredBuffer[index]);
+        }
+
+        _expiredBuffer.Clear();
     }
 
     public void Dispose()
@@ -166,8 +182,10 @@ internal sealed class FollowerInteractionRuntimeController : IDisposable
                 "OnFollowerCommandFinalized");
     }
 
-    private static void CommandExecutionPrefix(object __instance)
+    private static void CommandExecutionPrefix(object __instance, out bool __state)
     {
+        __state = false;
+
         FollowerInteractionRuntimeController? active = _active;
         if (active == null ||
             !FollowerInteractionRuntimeState.IsLocalInteraction(__instance))
@@ -176,6 +194,20 @@ internal sealed class FollowerInteractionRuntimeController : IDisposable
         }
 
         active._executingInteractions[GetObjectId(__instance)] = __instance;
+
+        // Typed marker for "we are inside a follower command", replacing a StackTrace walk.
+        FollowerCommandScope.Enter();
+        __state = true;
+    }
+
+    private static Exception? CommandExecutionFinalizer(Exception? __exception, bool __state)
+    {
+        if (__state)
+        {
+            FollowerCommandScope.Exit();
+        }
+
+        return __exception;
     }
 
     private static void CommandClosePostfix(object __instance)
@@ -229,52 +261,139 @@ internal sealed class FollowerInteractionRuntimeController : IDisposable
     }
 }
 
+/// <summary>
+/// Typed marker for "a follower command is executing on this thread".
+///
+/// Replaces a per-call <c>new StackTrace(...)</c> walk that searched the frames for the interaction
+/// type name. A stack trace on a gameplay path is exactly the kind of work this project forbids, and
+/// it ran on every <c>PlayerFarming.ResetMainPlayer</c>.
+/// </summary>
+internal static class FollowerCommandScope
+{
+    [ThreadStatic]
+    private static int _depth;
+
+    internal static bool IsActive => _depth > 0;
+
+    internal static void Enter()
+    {
+        _depth++;
+    }
+
+    internal static void Exit()
+    {
+        if (_depth > 0)
+        {
+            _depth--;
+        }
+    }
+
+    internal static void Reset()
+    {
+        _depth = 0;
+    }
+}
+
 internal static class FollowerInteractionRuntimeState
 {
-    private const string InteractionTypeFragment = "interaction_FollowerInteraction";
-
-    private static readonly BindingFlags InstanceFlags =
-        BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-
-    private static readonly BindingFlags StaticFlags =
-        BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
-
-    private static readonly FieldInfo? ActiveControllerField =
-        typeof(IndependentFollowerInteractionController).GetField("_active", StaticFlags);
-
-    private static readonly FieldInfo? SessionsField =
-        typeof(IndependentFollowerInteractionController).GetField("_sessions", InstanceFlags);
-
-    private static readonly FieldInfo? LocalConversationSessionField =
-        typeof(IndependentFollowerInteractionController).GetField(
-            "_localConversationSession",
-            InstanceFlags);
-
-    private static readonly Dictionary<Type, FieldInfo?> SessionInteractionFields = new();
-
+    // These are read from Harmony patches sitting on per-frame stock methods, so they must be plain
+    // field reads. They used to reflect over IndependentFollowerInteractionController — a type in
+    // this same assembly — and HasLocalSession performed a GetProperty("Count") lookup plus a boxing
+    // Convert.ToInt32 on every call.
     internal static bool HasLocalSession()
     {
-        object? controller = ActiveControllerField?.GetValue(null);
-        object? sessions = controller == null ? null : SessionsField?.GetValue(controller);
-        object? count = sessions?.GetType()
-            .GetProperty("Count", InstanceFlags)?
-            .GetValue(sessions);
-
-        try
-        {
-            return count != null && Convert.ToInt32(count) > 0;
-        }
-        catch
-        {
-            return false;
-        }
+        IndependentFollowerInteractionController? controller =
+            IndependentFollowerInteractionController.Active;
+        return controller != null && controller.Sessions.Count > 0;
     }
 
     internal static bool HasLocalConversation()
     {
-        object? controller = ActiveControllerField?.GetValue(null);
-        return controller != null &&
-            LocalConversationSessionField?.GetValue(controller) != null;
+        IndependentFollowerInteractionController? controller =
+            IndependentFollowerInteractionController.Active;
+        return controller != null && controller.HasLocalConversation;
+    }
+
+    /// <summary>Owner of the local conversation, or null when none is running.</summary>
+    internal static object? LocalConversationOwner()
+    {
+        return IndependentFollowerInteractionController.Active?.LocalConversationSession?.Owner;
+    }
+
+    /// <summary>
+    /// True while a routine follower interaction owned by a local player is in progress.
+    ///
+    /// This is the window the global conversation boundary has to cover, and it is wider than
+    /// <see cref="HasLocalConversation"/>: <c>_localConversationSession</c> is only set when the
+    /// stock conversation-play method is intercepted, and a routine command such as Pray never goes
+    /// through it — it calls <c>GameManager.OnConversationNext</c> directly to frame the follower.
+    /// The 0.19.3 session proved that: the wheel opened, the interaction logged
+    /// "SPeaker game object added", and every boundary prefix had fallen through to stock because
+    /// no local conversation had been registered.
+    ///
+    /// The eligibility matrix routes quests, tutorials, level-up, rituals and scripted sequences to
+    /// the stock path without ever creating a local session, so gating on the session is what keeps
+    /// those untouched.
+    /// </summary>
+    internal static bool HasLocalRoutineScope()
+    {
+        return HasLocalConversation() || HasLocalSession();
+    }
+
+    /// <summary>
+    /// Resolves the local owner this global call belongs to.
+    ///
+    /// <paramref name="candidate"/> is the <c>PlayerFarming</c> the stock method was given. It is
+    /// only accepted when that player actually owns a local session — a quest started by the other
+    /// player while a wheel is open must keep the stock global behaviour.
+    /// </summary>
+    internal static object? ResolveLocalOwner(object? candidate)
+    {
+        IndependentFollowerInteractionController? controller =
+            IndependentFollowerInteractionController.Active;
+        if (controller == null)
+        {
+            return null;
+        }
+
+        if (candidate != null)
+        {
+            foreach (FollowerLocalSession session in controller.Sessions)
+            {
+                if (!session.GlobalFallback && ReferenceEquals(session.Owner, candidate))
+                {
+                    return candidate;
+                }
+            }
+
+            return null;
+        }
+
+        // No player named: usable only when exactly one local session could have produced the call.
+        object? resolved = controller.LocalConversationSession?.Owner;
+        if (resolved != null)
+        {
+            return resolved;
+        }
+
+        int matches = 0;
+        foreach (FollowerLocalSession session in controller.Sessions)
+        {
+            if (session.GlobalFallback)
+            {
+                continue;
+            }
+
+            matches++;
+            if (matches > 1)
+            {
+                return null;
+            }
+
+            resolved = session.Owner;
+        }
+
+        return matches == 1 ? resolved : null;
     }
 
     internal static bool IsLocalInteraction(object? interaction)
@@ -282,33 +401,18 @@ internal static class FollowerInteractionRuntimeState
         return interaction != null && FindSession(interaction) != null;
     }
 
-    private static object? FindSession(object interaction)
+    private static FollowerLocalSession? FindSession(object interaction)
     {
-        object? controller = ActiveControllerField?.GetValue(null);
-        object? sessions = controller == null ? null : SessionsField?.GetValue(controller);
-        if (sessions is not IEnumerable enumerable)
+        IndependentFollowerInteractionController? controller =
+            IndependentFollowerInteractionController.Active;
+        if (controller == null)
         {
             return null;
         }
 
-        foreach (object? entry in enumerable)
+        foreach (FollowerLocalSession session in controller.Sessions)
         {
-            object? session = ReadDictionaryEntryValue(entry);
-            if (session == null)
-            {
-                continue;
-            }
-
-            Type sessionType = session.GetType();
-            if (!SessionInteractionFields.TryGetValue(sessionType, out FieldInfo? interactionField))
-            {
-                interactionField = sessionType.GetField("<Interaction>k__BackingField", InstanceFlags) ??
-                    sessionType.GetField("Interaction", InstanceFlags);
-                SessionInteractionFields[sessionType] = interactionField;
-            }
-
-            object? sessionInteraction = interactionField?.GetValue(session);
-            if (ReferenceEquals(sessionInteraction, interaction))
+            if (ReferenceEquals(session.Interaction, interaction))
             {
                 return session;
             }
@@ -317,86 +421,26 @@ internal static class FollowerInteractionRuntimeState
         return null;
     }
 
+    // Called once per frame for every executing interaction. It used to resolve ClosingSince by
+    // GetProperty and then GetField on every call, against a type in this same assembly.
     internal static bool TryKeepSessionAlive(object interaction)
     {
-        object? session = FindSession(interaction);
+        FollowerLocalSession? session = FindSession(interaction);
         if (session == null)
         {
             return false;
         }
 
-        try
-        {
-            PropertyInfo? closingProperty = session.GetType().GetProperty(
-                "ClosingSince",
-                InstanceFlags);
-            if (closingProperty?.CanWrite == true)
-            {
-                closingProperty.SetValue(session, 0.0f);
-                return true;
-            }
-
-            FieldInfo? closingField = session.GetType().GetField(
-                "<ClosingSince>k__BackingField",
-                InstanceFlags);
-            if (closingField != null)
-            {
-                closingField.SetValue(session, 0.0f);
-                return true;
-            }
-        }
-        catch
-        {
-        }
-
-        return false;
+        session.ClosingSince = 0.0f;
+        return true;
     }
 
     internal static bool ShouldSuppressInteractionGlobalReset()
     {
         return HasLocalConversation() ||
-            (HasLocalSession() && StackContainsTypeFragment(InteractionTypeFragment));
+            (HasLocalSession() && FollowerCommandScope.IsActive);
     }
 
-    private static object? ReadDictionaryEntryValue(object? entry)
-    {
-        if (entry == null)
-        {
-            return null;
-        }
-
-        Type type = entry.GetType();
-        return type.GetProperty("Value", InstanceFlags)?.GetValue(entry) ??
-            type.GetField("value", InstanceFlags)?.GetValue(entry);
-    }
-
-    private static bool StackContainsTypeFragment(string fragment)
-    {
-        try
-        {
-            StackFrame[]? frames = new StackTrace(skipFrames: 2, fNeedFileInfo: false).GetFrames();
-            if (frames == null)
-            {
-                return false;
-            }
-
-            int count = Math.Min(frames.Length, 32);
-            for (int index = 0; index < count; index++)
-            {
-                Type? declaringType = frames[index].GetMethod()?.DeclaringType;
-                string typeName = declaringType?.FullName ?? declaringType?.Name ?? string.Empty;
-                if (typeName.IndexOf(fragment, StringComparison.Ordinal) >= 0)
-                {
-                    return true;
-                }
-            }
-        }
-        catch
-        {
-        }
-
-        return false;
-    }
 }
 
 internal static class FollowerConversationWaitPatch

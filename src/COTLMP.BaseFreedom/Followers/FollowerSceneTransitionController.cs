@@ -47,6 +47,14 @@ internal sealed class FollowerSceneTransitionController : IDisposable
     private FollowerWheelCloseLayoutRetentionController? _finalization;
     private FollowerInteractionWheelLayoutController? _layout;
 
+    /// <summary>
+    /// Typed hook the cooperative expansion registers so the transition boundary also tears down
+    /// reservations, the player registry and every expansion module. Before 0.16.0 the context
+    /// exposed ReleaseForSceneTransition but nothing ever called it, so expansion state survived a
+    /// scene change while follower state did not.
+    /// </summary>
+    private Action<string>? _expansionRelease;
+
     private bool _started;
     private bool _blocking;
     private bool _inAbort;
@@ -83,6 +91,12 @@ internal sealed class FollowerSceneTransitionController : IDisposable
         _modal = modal;
         _finalization = finalization;
         _layout = layout;
+    }
+
+    /// <summary>Registers the cooperative expansion teardown. Called once during plugin startup.</summary>
+    internal void BindExpansion(Action<string> expansionRelease)
+    {
+        _expansionRelease = expansionRelease;
     }
 
     internal void Start()
@@ -274,6 +288,23 @@ internal sealed class FollowerSceneTransitionController : IDisposable
             _layout?.ReleaseForSceneTransition();
 
             int aborted = _interactions?.AbortAllSessions("scene-transition") ?? 0;
+
+            // Expansion modules are released in the same boundary, before the generation advances,
+            // so reservations, pings, indicators, prompts, cursors and work state from the outgoing
+            // scene are gone while their objects are still identifiable.
+            if (_expansionRelease != null)
+            {
+                try
+                {
+                    _expansionRelease(source);
+                }
+                catch (Exception exception)
+                {
+                    _log.LogWarning(
+                        "[BF-FOLLOWER-TRANSITION] EXPANSION_RELEASE_FAILED error=" +
+                        Text.Sanitize(Text.Unwrap(exception).Message));
+                }
+            }
 
             NavigatorOwnershipCoordinator.ResetForSceneTransition();
 

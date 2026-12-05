@@ -37,13 +37,20 @@ internal static class RuntimeEnvironmentValidator
 
         if (cotlmpAssemblies.Length == 0)
         {
-            log.LogWarning(
-                "No external COTLMP assembly was detected. " +
-                "Check plugin installation and load order.");
+            // Optional, and its absence is a supported configuration. Base Freedom targets the
+            // game's own two-player cooperative mode: players are resolved from
+            // PlayerFarming.players and told apart by the stock object names ("PlayerPrefab(Clone)"
+            // and the "COOP PLAYER" prefix), input comes from each player's own rewiredPlayer, and
+            // every patched contract lives in Assembly-CSharp. Nothing here requires the external
+            // multiplayer package, and nothing is disabled without it.
+            log.LogInfo(
+                "No external COTLMP assembly detected. Running standalone on the game's native " +
+                "two-player cooperative mode; no feature depends on it.");
             return;
         }
 
-        log.LogInfo($"External COTLMP assemblies detected: {string.Join(", ", cotlmpAssemblies)}.");
+        log.LogInfo(
+            $"External COTLMP assemblies detected (optional): {string.Join(", ", cotlmpAssemblies)}.");
     }
 
     private static string[] DetectCotlmpAssemblies(IEnumerable<Assembly> loadedAssemblies)

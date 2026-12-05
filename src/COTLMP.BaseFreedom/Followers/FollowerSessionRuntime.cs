@@ -464,6 +464,50 @@ internal static class NavigatorOwnershipCoordinator
     }
 
     /// <summary>
+    /// Closes a scope **without** restoring the previous owner.
+    ///
+    /// Used where the stock code itself assigns the navigator and deliberately leaves it assigned.
+    /// <c>Interactor.Interact</c> is exactly that case:
+    ///
+    /// <code>
+    /// MonoSingleton&lt;UINavigatorNew&gt;.Instance.AllowInputOnlyFromPlayer = playerFarming;
+    /// if (PlayerFarming.playersCount &lt;= 1) { interaction.OnInteract(state); return; }
+    /// GameManager.GetInstance().WaitForSeconds(0.05f, delegate { ... interaction.OnInteract(state); });
+    /// </code>
+    ///
+    /// With two players the body returns immediately and <c>OnInteract</c> runs 0.05 s later. A
+    /// finalizer that restores the previous owner therefore hands input back to the *other* player
+    /// before the interaction has even started, and every menu or cursor it opens is then driven by
+    /// the wrong controller.
+    /// </summary>
+    internal static void CommitScope(NavigatorScope scope)
+    {
+        // Nothing to write: the owner installed by EnterScope is the one that must survive.
+        _ = scope;
+    }
+
+    /// <summary>Current navigator owner, for diagnostics.</summary>
+    internal static object? CurrentInputOwner()
+    {
+        return _bound ? ReadOwner() : null;
+    }
+
+    /// <summary>
+    /// Re-asserts the navigator owner. Returns false when the owner cannot be validated, in which
+    /// case the stock global owner is left exactly as it was.
+    /// </summary>
+    internal static bool AssertOwner(object? owner)
+    {
+        if (!_bound || !UnityLiveness.IsActiveComponent(owner))
+        {
+            return false;
+        }
+
+        object? navigator = ResolveNavigator();
+        return navigator != null && WriteOwner(navigator, owner);
+    }
+
+    /// <summary>
     /// Restores what the scope captured, but only when the captured value is still legitimate. A
     /// previous owner from an older generation, or one that has since been destroyed, is dropped
     /// and the navigator is handed back to the stock global owner instead.
@@ -558,6 +602,34 @@ internal static class NavigatorOwnershipCoordinator
         }
 
         WriteOwner(navigator, IsInstallableOwner(handoffOwner) ? handoffOwner : null);
+    }
+
+    /// <summary>
+    /// True when the navigator holds a selectable the stock navigation could not safely
+    /// dereference. Read-only; used by the recovery controller to observe without mutating.
+    /// </summary>
+    internal static bool HasInvalidSelectable()
+    {
+        if (!_bound || _currentSelectableField == null)
+        {
+            return false;
+        }
+
+        object? navigator = ResolveNavigator();
+        if (navigator == null)
+        {
+            return false;
+        }
+
+        try
+        {
+            object? selectable = _currentSelectableField.GetValue(navigator);
+            return selectable != null && !IsSelectableUsable(selectable);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     /// <summary>

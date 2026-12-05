@@ -146,6 +146,14 @@ namespace UnityEngine
         {
             return 0;
         }
+
+        public static void Destroy(Object target)
+        {
+        }
+
+        public static void DontDestroyOnLoad(Object target)
+        {
+        }
     }
 
     public class Component : Object
@@ -169,6 +177,15 @@ namespace UnityEngine
     public class MonoBehaviour : Component
     {
         public bool enabled { get; set; }
+
+        public object? StartCoroutine(System.Collections.IEnumerator routine)
+        {
+            return routine;
+        }
+
+        public void StopCoroutine(object routine)
+        {
+        }
     }
 
     public class CanvasGroup : Component
@@ -180,13 +197,44 @@ namespace UnityEngine
 
     public class GameObject : Object
     {
+        public GameObject()
+        {
+        }
+
+        public GameObject(string objectName)
+        {
+            name = objectName;
+        }
+
         public SceneManagement.Scene scene { get; set; }
         public bool activeInHierarchy { get; set; }
+        public bool activeSelf { get; set; }
         public Transform transform { get; } = new();
 
         public static GameObject? Find(string name)
         {
             return null;
+        }
+
+        public static GameObject? FindGameObjectWithTag(string tag)
+        {
+            return null;
+        }
+
+        public Component? GetComponent(System.Type componentType)
+        {
+            return null;
+        }
+
+        public void SetActive(bool value)
+        {
+            activeSelf = value;
+        }
+
+        public T AddComponent<T>()
+            where T : Object, new()
+        {
+            return new T();
         }
 
         public T[] GetComponents<T>()
@@ -198,6 +246,14 @@ namespace UnityEngine
     public class Transform : Object
     {
         public Transform? parent { get; set; }
+        public Vector3 right { get; set; }
+        public Quaternion localRotation { get; set; }
+
+        public void SetParent(Transform? parentTransform, bool worldPositionStays)
+        {
+            parent = parentTransform;
+        }
+
         public Vector3 position { get; set; }
         public Vector3 localPosition { get; set; }
         public Vector3 localScale { get; set; }
@@ -222,11 +278,22 @@ namespace UnityEngine
     {
         public Rect rect { get; set; }
         public Vector2 anchoredPosition { get; set; }
+        public Vector2 sizeDelta { get; set; }
+
+        // Defaults deliberately match Unity's, so a test can tell "explicitly set" from "inherited".
+        public Vector2 anchorMin { get; set; } = new Vector2(0.5f, 0.5f);
+        public Vector2 anchorMax { get; set; } = new Vector2(0.5f, 0.5f);
+        public Vector2 pivot { get; set; } = new Vector2(0.5f, 0.5f);
     }
 
     public class Camera : Component
     {
         public static Camera? main { get; set; }
+
+        public Vector3 WorldToViewportPoint(Vector3 position)
+        {
+            return position;
+        }
 
         public Vector3 WorldToScreenPoint(Vector3 position)
         {
@@ -240,6 +307,7 @@ namespace UnityEngine
 
         public bool enabled { get; set; } = true;
         public RenderMode renderMode { get; set; }
+        public int sortingOrder { get; set; }
         public Camera? worldCamera { get; set; }
         public float scaleFactor { get; set; } = 1.0f;
 
@@ -276,6 +344,13 @@ namespace UnityEngine
             return null;
         }
 
+        public static T GetBuiltinResource<T>(string path) where T : Object, new() => new();
+
+        public static Object[] FindObjectsOfTypeAll(Type type)
+        {
+            return Array.Empty<Object>();
+        }
+
         public static T[] FindObjectsOfTypeAll<T>()
         {
             return Array.Empty<T>();
@@ -285,6 +360,8 @@ namespace UnityEngine
     public static class Time
     {
         public static float unscaledTime { get; set; }
+        public static int frameCount { get; set; }
+        public static float timeScale { get; set; } = 1.0f;
         public static float unscaledDeltaTime { get; set; }
     }
 
@@ -314,10 +391,29 @@ namespace UnityEngine
         {
             return Math.Max(minimum, Math.Min(maximum, value));
         }
+
+        public const float PI = 3.14159265f;
+        public const float Rad2Deg = 57.29578f;
+
+        public static float Sin(float value) => (float)Math.Sin(value);
+        public static float Cos(float value) => (float)Math.Cos(value);
+        public static float Sqrt(float value) => (float)Math.Sqrt(value);
+        public static float Atan2(float y, float x) => (float)Math.Atan2(y, x);
+        public static int RoundToInt(float value) => (int)Math.Round(value);
     }
 
     public struct Rect
     {
+        public Rect(float x, float y, float width, float height)
+        {
+            xMin = x;
+            yMin = y;
+            this.width = width;
+            this.height = height;
+            xMax = x + width;
+            yMax = y + height;
+        }
+
         public float xMin;
         public float xMax;
         public float yMin;
@@ -336,6 +432,14 @@ namespace UnityEngine
 
         public float x;
         public float y;
+
+        public static Vector2 zero => default;
+        public static Vector2 down => new(0.0f, -1.0f);
+
+        public static float Dot(Vector2 a, Vector2 b) => (a.x * b.x) + (a.y * b.y);
+
+        public static Vector2 operator *(Vector2 v, float s) => new(v.x * s, v.y * s);
+        public static Vector2 operator -(Vector2 a, Vector2 b) => new(a.x - b.x, a.y - b.y);
     }
 
     public struct Vector3
@@ -350,14 +454,171 @@ namespace UnityEngine
         public float x;
         public float y;
         public float z;
+
+        public static Vector3 zero => default;
+
+        public float sqrMagnitude => (x * x) + (y * y) + (z * z);
+        public Vector3 normalized => this;
+
+        public static float Distance(Vector3 a, Vector3 b)
+        {
+            float dx = a.x - b.x;
+            float dy = a.y - b.y;
+            float dz = a.z - b.z;
+            return (float)Math.Sqrt((dx * dx) + (dy * dy) + (dz * dz));
+        }
+
+        public static Vector3 operator +(Vector3 a, Vector3 b) => new(a.x + b.x, a.y + b.y, a.z + b.z);
+        public static Vector3 operator -(Vector3 a, Vector3 b) => new(a.x - b.x, a.y - b.y, a.z - b.z);
+        public static Vector3 operator *(Vector3 v, float s) => new(v.x * s, v.y * s, v.z * s);
+    }
+
+    // ---- Minimal uGUI / rendering surface used by the cooperative overlays -------------------
+    // Only the members the overlays actually touch. This is not a replica of Unity.
+
+    public enum TextureFormat { RGBA32 }
+
+    public enum FilterMode { Bilinear }
+
+    public enum TextureWrapMode { Clamp }
+
+    public enum TextAnchor { MiddleCenter }
+
+    public enum HorizontalWrapMode { Overflow }
+
+    public enum VerticalWrapMode { Overflow }
+
+    public class Texture2D : Object
+    {
+        public Texture2D(int width, int height, TextureFormat format, bool mipChain)
+        {
+        }
+
+        public FilterMode filterMode { get; set; }
+        public TextureWrapMode wrapMode { get; set; }
+
+        public void SetPixel(int x, int y, Color color)
+        {
+        }
+
+        public void Apply(bool updateMipmaps)
+        {
+        }
+    }
+
+    public class Sprite : Object
+    {
+        public static Sprite Create(Texture2D texture, Rect rect, Vector2 pivot)
+        {
+            return new Sprite();
+        }
+    }
+
+    public class Font : Object
+    {
+    }
+
+    public static class LayerMask
+    {
+        public static int NameToLayer(string name)
+        {
+            return -1;
+        }
+    }
+
+    public static class Screen
+    {
+        public static int width { get; set; } = 1920;
+        public static int height { get; set; } = 1080;
+    }
+
+    public class Collider2D : Component
+    {
+        public bool isTrigger { get; set; }
+    }
+
+    public class Rigidbody2D : Component
+    {
+        public Vector2 velocity { get; set; }
+    }
+
+    public struct RaycastHit2D
+    {
+        public Collider2D? collider;
+    }
+
+    public static class Physics2D
+    {
+        public static Collider2D? OverlapCircle(Vector2 point, float radius)
+        {
+            return null;
+        }
+
+        public static Collider2D? OverlapCircle(Vector2 point, float radius, int layerMask)
+        {
+            return null;
+        }
+
+        public static RaycastHit2D Raycast(Vector2 origin, Vector2 direction, float distance)
+        {
+            return default;
+        }
+
+        public static RaycastHit2D Raycast(Vector2 origin, Vector2 direction, float distance, int layerMask)
+        {
+            return default;
+        }
+    }
+
+    public struct Color
+    {
+        public Color(float r, float g, float b, float a)
+        {
+            this.r = r;
+            this.g = g;
+            this.b = b;
+            this.a = a;
+        }
+
+        public float r;
+        public float g;
+        public float b;
+        public float a;
     }
 
     public struct Quaternion
     {
+        public static Quaternion Euler(float x, float y, float z) => default;
+        public static Quaternion identity => default;
+
         public float x;
         public float y;
         public float z;
         public float w;
+    }
+}
+
+namespace UnityEngine.UI
+{
+    public class Image : Component
+    {
+        public Sprite? sprite { get; set; }
+        public Color color { get; set; }
+        public bool raycastTarget { get; set; }
+        public RectTransform rectTransform { get; } = new();
+    }
+
+    public class Text : Component
+    {
+        public string text { get; set; } = string.Empty;
+        public Color color { get; set; }
+        public TextAnchor alignment { get; set; }
+        public int fontSize { get; set; }
+        public bool raycastTarget { get; set; }
+        public HorizontalWrapMode horizontalOverflow { get; set; }
+        public VerticalWrapMode verticalOverflow { get; set; }
+        public Font? font { get; set; }
+        public RectTransform rectTransform { get; } = new();
     }
 }
 

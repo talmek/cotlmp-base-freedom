@@ -282,6 +282,120 @@ internal sealed class IndependentFollowerInteractionController : IDisposable
         _sessionBuffer.Clear();
     }
 
+    /// <summary>
+    /// Ends every session that is provably unusable and returns how many were removed.
+    ///
+    /// This is the only supported entry point for the recovery controller. Setting
+    /// <see cref="FollowerLocalSession.Ended"/> from outside would make <see cref="EndSession"/> a
+    /// no-op on its very first line, leaving the session registered in <c>_sessions</c> forever —
+    /// the opposite of what recovery is for. Going through here runs the real cleanup: wheel,
+    /// conversation, ownership, stock interaction state and dictionary removal.
+    ///
+    /// Idempotent: a second call with nothing left to do returns 0 and changes nothing.
+    /// </summary>
+    internal int ReleaseInvalidSessions(string reason, out string detail)
+    {
+        detail = string.Empty;
+
+        if (_sessions.Count == 0)
+        {
+            return 0;
+        }
+
+        _sessionBuffer.Clear();
+        int staleGeneration = 0;
+        int destroyedParticipant = 0;
+
+        foreach (LocalSession session in _sessions.Values)
+        {
+            if (session.Ended)
+            {
+                // Already finalized but still registered: remove it on this pass.
+                _sessionBuffer.Add(session);
+                continue;
+            }
+
+            if (!FollowerSceneGeneration.IsCurrent(session.Generation))
+            {
+                staleGeneration++;
+                _sessionBuffer.Add(session);
+                continue;
+            }
+
+            if (!IsUnityObjectAlive(session.Interaction) ||
+                !IsUnityObjectAlive(session.Owner) ||
+                !IsUnityObjectAlive(session.Follower))
+            {
+                destroyedParticipant++;
+                _sessionBuffer.Add(session);
+            }
+        }
+
+        int released = 0;
+        for (int index = 0; index < _sessionBuffer.Count; index++)
+        {
+            LocalSession session = _sessionBuffer[index];
+
+            // Free the stock interaction while its objects may still be valid, then run the normal
+            // exit path. Both are safe on an already-destroyed object.
+            ReleaseFollowerInteractionState(session);
+
+            if (session.Ended)
+            {
+                // EndSession would short-circuit; remove the stale registration directly so the
+                // dictionary cannot keep a finalized session alive.
+                _sessions.Remove(session.InteractionId);
+                if (ReferenceEquals(_localConversationSession, session))
+                {
+                    _localConversationSession = null;
+                }
+            }
+            else
+            {
+                EndSession(session, FollowerSessionEndReason.SceneTransition, reason);
+            }
+
+            released++;
+        }
+
+        _sessionBuffer.Clear();
+
+        if (released > 0)
+        {
+            detail = "stale=" + staleGeneration.ToString(CultureInfo.InvariantCulture) +
+                " destroyed=" + destroyedParticipant.ToString(CultureInfo.InvariantCulture) +
+                " total=" + released.ToString(CultureInfo.InvariantCulture);
+
+            // Nothing local is executing any more; drop the scope depths so a leaked increment
+            // cannot keep suppressing stock global side effects.
+            if (_sessions.Count == 0)
+            {
+                _localInteractionCallDepth = 0;
+                _localConversationCallDepth = 0;
+            }
+        }
+
+        return released;
+    }
+
+    /// <summary>True when at least one registered session is provably unusable.</summary>
+    internal bool HasInvalidSessions()
+    {
+        foreach (LocalSession session in _sessions.Values)
+        {
+            if (session.Ended ||
+                !FollowerSceneGeneration.IsCurrent(session.Generation) ||
+                !IsUnityObjectAlive(session.Interaction) ||
+                !IsUnityObjectAlive(session.Owner) ||
+                !IsUnityObjectAlive(session.Follower))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>Typed access for the sibling follower controllers; replaces field reflection.</summary>
     internal static IndependentFollowerInteractionController? Active => _active;
 
@@ -1603,6 +1717,12 @@ internal sealed class IndependentFollowerInteractionController : IDisposable
         }
 
         _sessions.Remove(session.InteractionId);
+
+        if (_sessions.Count == 0)
+        {
+            // Next local interaction reports again whether the global boundary engaged.
+            FollowerConversationBoundaryPatch.Reset();
+        }
 
         _log.LogInfo(
             $"[BF-FOLLOWER] LOCAL_END owner={FormatUnityObject(session.Owner)} " +

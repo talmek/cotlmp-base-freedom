@@ -28,6 +28,9 @@ internal sealed class FollowerGlobalModalOwnershipController : IDisposable
     private const int PriorityFirst = 900;
     private const int PriorityLast = 0;
     private const int MissingSessionFallbackTicks = 1800;
+
+    /// <summary>How many object-graph scans a summary modal may cost before we stop looking.</summary>
+    private const int MaximumSummaryCaptureAttempts = 4;
     private const double DuplicateCancelWindowMilliseconds = 120.0;
 
     private static readonly BindingFlags InstanceFlags =
@@ -209,9 +212,15 @@ internal sealed class FollowerGlobalModalOwnershipController : IDisposable
 
         if (selectorType != null)
         {
+            // DeclaredOnly matters here. Without it the item selector also yields the methods it
+            // merely inherits from UIMenuBase — Show(bool), Hide(bool), OnDisable, OnDestroy,
+            // OnHideStarted — and patching those installs on the base, so this modal-ownership
+            // prefix would run for every menu in the game, not just the selector.
             foreach (MethodInfo show in selectorType
-                         .GetMethods(InstanceFlags)
-                         .Where(method => string.Equals(method.Name, "Show", StringComparison.Ordinal)))
+                         .GetMethods(InstanceFlags | BindingFlags.DeclaredOnly)
+                         .Where(method =>
+                             string.Equals(method.Name, "Show", StringComparison.Ordinal) &&
+                             HarmonyPatchTargets.IsDeclaredImplementation(method, selectorType)))
             {
                 if (Patch(
                         show,
@@ -227,8 +236,10 @@ internal sealed class FollowerGlobalModalOwnershipController : IDisposable
             }
 
             foreach (MethodInfo close in selectorType
-                         .GetMethods(InstanceFlags)
-                         .Where(method => IsLifecycleMethodName(method.Name)))
+                         .GetMethods(InstanceFlags | BindingFlags.DeclaredOnly)
+                         .Where(method =>
+                             IsLifecycleMethodName(method.Name) &&
+                             HarmonyPatchTargets.IsDeclaredImplementation(method, selectorType)))
             {
                 if (Patch(
                         close,
@@ -306,7 +317,24 @@ internal sealed class FollowerGlobalModalOwnershipController : IDisposable
             " selectorCloses=" + _selectorClosePatchCount.ToString(CultureInfo.InvariantCulture) +
             " conversationPlays=" + _conversationPlayPatchCount.ToString(CultureInfo.InvariantCulture) +
             " conversationCloses=" + _conversationClosePatchCount.ToString(CultureInfo.InvariantCulture) +
-            " reentry=fail-closed cancel=deduplicated");
+            " targets=declared-only reentry=fail-closed cancel=deduplicated");
+
+        // Restricting the patch set to declared implementations deliberately dropped the inherited
+        // UIMenuBase members this module used to instrument. Losing every close edge would mean a
+        // modal owner is never released, so that is reported rather than left to be discovered.
+        if (_selectorClosePatchCount == 0)
+        {
+            _log.LogWarning(
+                "[BF-FOLLOWER-MODAL] NO_SELECTOR_CLOSE_EDGE reason=no-declared-lifecycle-method " +
+                "behavior=modal-owner-released-by-liveness-check-only");
+        }
+
+        if (_summaryLifecyclePatchCount == 0)
+        {
+            _log.LogWarning(
+                "[BF-FOLLOWER-MODAL] NO_SUMMARY_CLOSE_EDGE reason=no-declared-lifecycle-method " +
+                "behavior=modal-owner-released-by-liveness-check-only");
+        }
     }
 
     internal void Tick()
@@ -341,8 +369,13 @@ internal sealed class FollowerGlobalModalOwnershipController : IDisposable
         if (_activeModalKind == GlobalModalKind.FollowerSummary &&
             _activeModalInstance == null)
         {
+            // FindActiveSummaryMenu is a Resources.FindObjectsOfTypeAll<Component> scan — the whole
+            // loaded object graph. Retrying it every 30 ticks for as long as the modal is open was a
+            // periodic stall. A few attempts are enough for a menu that is being instantiated; after
+            // that the modal is simply tracked without its instance.
             _captureRetryTicks++;
-            if (_captureRetryTicks == 1 || _captureRetryTicks % 30 == 0)
+            if (_captureRetryTicks <= MaximumSummaryCaptureAttempts * 30 &&
+                (_captureRetryTicks == 1 || _captureRetryTicks % 30 == 0))
             {
                 _activeModalInstance = FindActiveSummaryMenu();
             }
@@ -1097,9 +1130,14 @@ internal sealed class FollowerGlobalModalOwnershipController : IDisposable
                     continue;
                 }
 
+                // Declared implementations only. A summary card that merely inherits OnDisable from
+                // UIMenuBase or UIInfoCardController<,> must not drag the base method into the
+                // patch set: that installs on the base and instruments every menu and every card.
                 foreach (MethodInfo method in type
-                             .GetMethods(InstanceFlags)
-                             .Where(method => IsLifecycleMethodName(method.Name)))
+                             .GetMethods(InstanceFlags | BindingFlags.DeclaredOnly)
+                             .Where(method =>
+                                 IsLifecycleMethodName(method.Name) &&
+                                 HarmonyPatchTargets.IsDeclaredImplementation(method, type)))
                 {
                     methods.Add(method);
                 }
@@ -1170,6 +1208,13 @@ internal sealed class FollowerGlobalModalOwnershipController : IDisposable
     private static bool IsLifecycleMethodName(string name)
     {
         return string.Equals(name, "OnHideStarted", StringComparison.Ordinal) ||
+
+            // UIFollowerSummaryMenuController declares exactly one close edge — OnHideCompleted —
+            // and nothing else. While this module patched the members it merely inherited from
+            // UIMenuBase, the summary was covered by accident; restricting the patch set to declared
+            // implementations left it with none, which the NO_SUMMARY_CLOSE_EDGE warning reported.
+            string.Equals(name, "OnHideCompleted", StringComparison.Ordinal) ||
+
             string.Equals(name, "OnDestroy", StringComparison.Ordinal) ||
             string.Equals(name, "OnDisable", StringComparison.Ordinal) ||
             string.Equals(name, "Close", StringComparison.Ordinal) ||

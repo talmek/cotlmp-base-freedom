@@ -18,6 +18,7 @@
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Plugin.cs" Link="Plugin.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\PluginConfig.cs" Link="PluginConfig.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\RuntimeEnvironmentValidator.cs" Link="RuntimeEnvironmentValidator.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\HarmonyPatchTargets.cs" Link="HarmonyPatchTargets.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Camera\BaseCameraZoomController.cs" Link="BaseCameraZoomController.cs" />
     <!--
       RuntimeDiagnostics, FocusedRuntimeDiagnostics and DiagnosticTypeCatalog are deliberately left
@@ -26,6 +27,8 @@
       stops the stubs from turning into a copy of the game.
     -->
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerSessionRuntime.cs" Link="FollowerSessionRuntime.cs" />
+    <!-- Whole cooperative expansion: every feature must keep compiling against the stubs. -->
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Coop\*.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerSceneTransitionController.cs" Link="FollowerSceneTransitionController.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Diagnostics\InteractionRecorder.cs" Link="InteractionRecorder.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Diagnostics\TargetedMethodTracer.cs" Link="TargetedMethodTracer.cs" />
@@ -37,6 +40,7 @@
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerRoutineScopeConfigurator.cs" Link="FollowerRoutineScopeConfigurator.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerTutorialEligibilityPatch.cs" Link="FollowerTutorialEligibilityPatch.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionEligibilityController.cs" Link="FollowerInteractionEligibilityController.cs" />
+    <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerConversationBoundaryPatch.cs" Link="FollowerConversationBoundaryPatch.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionRuntimeController.cs" Link="FollowerInteractionRuntimeController.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerInteractionWheelLayoutController.cs" Link="FollowerInteractionWheelLayoutController.cs" />
     <Compile Include="..\..\src\COTLMP.BaseFreedom\Followers\FollowerWheelCloseLayoutRetentionController.cs" Link="FollowerWheelCloseLayoutRetentionController.cs" />
