@@ -11,8 +11,9 @@ analysis-local/*
 diagnostics-local/*
 !diagnostics-local/.gitkeep
 
-# Relatórios sanitizados podem ser versionados em game-knowledge/generated.
-# Qualquer saída bruta ou decompilada deve permanecer apenas em analysis-local.
+# Generated metadata from locally installed third-party assemblies stays local.
+game-knowledge/generated/
+# Raw or decompiled output must remain in analysis-local.
 
 # Assemblies e arquivos compilados
 *.dll

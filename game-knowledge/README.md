@@ -1,24 +1,5 @@
 # Game Knowledge Pack
 
-Esta pasta recebe somente relatórios sanitizados gerados a partir dos metadados das assemblies locais.
+This directory contains instructions for locally generated metadata reports. Run `tools/generate-game-knowledge.ps1` with references from your own game installation.
 
-Permitido versionar:
-
-- nomes de assemblies, tipos, métodos e campos;
-- relações de herança;
-- hashes e versões para rastreabilidade;
-- classificações por domínio, como plantio, seguidores, diálogo, câmera, UI e multiplayer;
-- conclusões técnicas produzidas pelo projeto.
-
-Não versionar:
-
-- DLLs do jogo ou de terceiros;
-- assets;
-- código-fonte decompilado integral;
-- dumps de memória;
-- saves;
-- logs brutos que contenham dados pessoais.
-
-Os arquivos completos permanecem em `references-local`, `analysis-local` e `diagnostics-local`, todos ignorados pelo Git.
-
-O gerador oficial é `tools/generate-game-knowledge.ps1`. A saída segura fica em `game-knowledge/generated` e pode ser commitada após revisão.
+Generated reports in `game-knowledge/generated/` are ignored by Git, even when filtered. Keep third-party assemblies, generated metadata, decompiled sources, assets, saves and raw diagnostics local. Only independently authored, reviewed technical findings should be considered for publication.

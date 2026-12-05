@@ -60,6 +60,6 @@ The standard configuration script is:
 
 ```powershell
 .\tools\configure-independent-planting.ps1 `
-  -GamePath "C:\Games\Instalados\Cult of the Lamb" `
+  -GamePath "C:\Games\Cult of the Lamb" `
   -Enabled $true
 ```
