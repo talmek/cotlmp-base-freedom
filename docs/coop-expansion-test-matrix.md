@@ -5,7 +5,7 @@ Dois jogadores locais, Player 1 e Player 2. Nada nesta matriz foi executado.
 Antes de começar, habilite os módulos:
 
 ```powershell
-.\tools\configure-coop-expansion.ps1 -GamePath "C:\Games\Instalados\Cult of the Lamb" -EnableAll
+.\tools\configure-coop-expansion.ps1 -GamePath "C:\Games\Cult of the Lamb" -EnableAll
 ```
 
 Módulos implementados nesta build: **Coop Prompts**, **Ownership Indicators**, **Independent Base
@@ -170,7 +170,7 @@ Estes precisam passar antes de qualquer coisa nova ser avaliada.
 Com o jogo fechado:
 
 ```powershell
-.\tools\export-interaction-diagnostics.ps1 -GamePath "C:\Games\Instalados\Cult of the Lamb"
+.\tools\export-interaction-diagnostics.ps1 -GamePath "C:\Games\Cult of the Lamb"
 ```
 
 O export agora abre com um resumo de sessão (módulos ativos, jogadores detectados, geração de cena,

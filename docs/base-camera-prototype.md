@@ -72,12 +72,12 @@ Separação efetiva 49.53 -> MaxZoom alvo 26.059
 A DLL `0.3.1` já aceita o novo valor. Com o jogo fechado, não é necessário recompilar para testar o teto `26.5`:
 
 ```powershell
-Set-Location -LiteralPath "C:\Users\Kauay Felipe\Desktop\github-cult"
+Set-Location -LiteralPath "C:\Projects\cotlmp-base-freedom"
 
 git pull
 
 .\tools\configure-camera-prototype.ps1 `
-  -GamePath "C:\Games\Instalados\Cult of the Lamb"
+  -GamePath "C:\Games\Cult of the Lamb"
 ```
 
 O script substitui a seção `[Base Camera]` e cria um backup `.bak`.
@@ -88,7 +88,7 @@ O script substitui a seção `[Base Camera]` e cria um backup `.bak`.
 .\tools\build-release.ps1
 
 .\tools\install-local.ps1 `
-  -GamePath "C:\Games\Instalados\Cult of the Lamb"
+  -GamePath "C:\Games\Cult of the Lamb"
 ```
 
 A DLL deve carregar como:
@@ -121,7 +121,7 @@ COTLMP Base Freedom 0.3.1
 
 ```powershell
 .\tools\export-runtime-diagnostics.ps1 `
-  -GamePath "C:\Games\Instalados\Cult of the Lamb"
+  -GamePath "C:\Games\Cult of the Lamb"
 ```
 
 Arquivo:

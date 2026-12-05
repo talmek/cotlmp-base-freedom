@@ -33,7 +33,7 @@ A opção `Base Camera.Enabled` continua `false`.
 Com o jogo fechado:
 
 ```powershell
-Set-Location -LiteralPath "C:\Users\Kauay Felipe\Desktop\github-cult"
+Set-Location -LiteralPath "C:\Projects\cotlmp-base-freedom"
 
 git fetch origin
 git switch agent/runtime-camera-diagnostics
@@ -46,7 +46,7 @@ git pull
 .\tools\build-release.ps1
 
 .\tools\install-local.ps1 `
-  -GamePath "C:\Games\Instalados\Cult of the Lamb"
+  -GamePath "C:\Games\Cult of the Lamb"
 ```
 
 A DLL instalada deve ser a versão `0.2.1`.
@@ -71,7 +71,7 @@ Após fechar o jogo:
 
 ```powershell
 .\tools\export-runtime-diagnostics.ps1 `
-  -GamePath "C:\Games\Instalados\Cult of the Lamb"
+  -GamePath "C:\Games\Cult of the Lamb"
 ```
 
 Arquivo gerado:
@@ -97,7 +97,7 @@ Com o jogo fechado:
 
 ```powershell
 Remove-Item `
-  -LiteralPath "C:\Games\Instalados\Cult of the Lamb\BepInEx\plugins\COTLMP.BaseFreedom" `
+  -LiteralPath "C:\Games\Cult of the Lamb\BepInEx\plugins\COTLMP.BaseFreedom" `
   -Recurse `
   -Force
 ```

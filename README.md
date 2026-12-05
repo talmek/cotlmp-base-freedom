@@ -1,115 +1,53 @@
 # COTLMP Base Freedom
 
-Plugin complementar para o mod COTLMP do Cult of the Lamb.
+Independent C# companion plugin for the Cult of the Lamb local multiplayer modding ecosystem. It aims to make everyday base interactions local to the player who initiated them while preserving original game callbacks, inventory, saves and lifecycle behavior.
 
-## Objetivo
+[Português (Brasil)](README.pt-BR.md)
 
-Tornar interações cotidianas da base locais ao jogador que as iniciou, sem reescrever o jogo. O
-princípio é isolar apenas ownership, input, posição visual e efeitos globais problemáticos,
-preservando callbacks, animações, comandos, saves e lifecycles originais.
+## Status and scope
 
-## Funcionalidades
+Development version **0.19.10** (release candidate, no published binary). Designed for **two local players only**. It does not implement online multiplayer or claim support for three or four players. Requires a compatible, separately installed COTLMP multiplayer base and BepInEx. Optional third-party addons are not required by name.
 
-**Câmera compartilhada dinâmica** (`[Base Camera]`) — ajusta o teto de zoom conforme a distância
-entre os jogadores, apenas na base e com pelo menos dois jogadores ativos. O piso de zoom original
-nunca é alterado, e estados especiais de câmera desativam o ajuste.
+All gameplay features and diagnostic collectors are disabled by default. Historical in-game tests cover earlier camera, planting and follower-interaction milestones. The current cooperative expansion has automated validation reported by its development PRs but has not been validated in a real two-player session. Compatibility with current game and mod versions remains unverified.
 
-**Plantio independente** (`[Independent Planting]`) — cada jogador controla o próprio seletor de
-sementes e fertilizante, com input, inventário e lifecycle stock. Os seletores ficam em faixas
-laterais separadas e fechar um não fecha o outro.
+## Features
 
-**Interações independentes com seguidores** (`[Independent Follower Interactions]`) — até **dois**
-jogadores podem interagir simultaneamente com seguidores diferentes. Cada roda stock recebe o input
-apenas do seu dono e é posicionada perto dele.
+- **Base Camera:** progressive shared-camera zoom based on player separation in the base.
+- **Independent Planting:** per-player seed and fertiliser menus, with original callbacks and inventory consumption. A shared frame pause during confirmation is a known historical limitation.
+- **Independent Follower Interactions:** separate follower wheels for two players; global interfaces remain serialized to one owner. Special quests, tutorials and cinematics retain their original flow.
 
-Interfaces realmente globais (conversa, resumo do seguidor, seletor de item) têm um único dono por
-vez, preservado desde quem iniciou. Quests, tutoriais, level-up, seguidores únicos, estados
-amaldiçoados especiais e sequências cinematográficas continuam integralmente no fluxo original.
+### Experimental cooperative expansion
 
-## Suporte oficial
+| Module | Configuration section | Status |
+| --- | --- | --- |
+| Automatic recovery | Recovery | Runtime validation pending |
+| Cooperative ping | Coop Ping | Runtime validation pending |
+| Cooperative camera | Smart Camera | Runtime validation pending |
+| Area transitions | Area Transitions | Partial |
+| Ownership indicators | Ownership Indicators | Runtime validation pending |
+| Independent prompts | Independent Prompts | Runtime validation pending |
+| Cooperative building | Coop Building | Runtime validation pending |
+| Independent base work | Independent Base Work | Runtime validation pending |
 
-**Dois jogadores locais: Player 1 e Player 2.** O projeto não implementa nem anuncia suporte para
-três ou quatro jogadores.
+Building uses the game's singleton placement cursor; two simultaneous cursors are not supported. See the [test matrix](docs/coop-expansion-test-matrix.md) and [technical documentation index](docs/README.md). Enable features individually after baseline validation.
 
-Requer uma base multiplayer compatível já instalada (o pacote COTLMP modifica o `Assembly-CSharp`
-do jogo). O Base Freedom é um plugin BepInEx **independente** dos addons opcionais — não depende
-nominalmente de `Multiplayer Expansion`, `Enemy Spawn Scaling`, `Room Size Scaling` ou
-`Tarot Addon`, e não os modifica.
+## Build and install (Windows)
 
-## Expansão cooperativa (0.19.3, experimental)
-
-Módulos adicionais, todos **desligados por padrão**:
-
-| Módulo | Seção | Estado |
-|---|---|---|
-| Recuperação automática | `[Recovery]` | implementado, pendente de runtime |
-| Ping cooperativo | `[Coop Ping]` | implementado, pendente de runtime |
-| Câmera cooperativa | `[Smart Camera]` | implementado, pendente de runtime |
-| Transições aprimoradas | `[Area Transitions]` | parcial |
-| Indicadores de ownership | `[Ownership Indicators]` | implementado, pendente de runtime |
-| Prompts independentes | `[Independent Prompts]` | implementado, pendente de runtime |
-| Construção cooperativa | `[Coop Building]` | implementado, pendente de runtime |
-| Trabalhos independentes | `[Independent Base Work]` | implementado, pendente de runtime |
-
-"Pendente de runtime" significa: código concreto, compilado e coberto por testes automáticos, sem
-sessão real de dois jogadores. A construção serializa o cursor singleton do jogo — não existem dois
-cursores simultâneos, e isso é uma propriedade do próprio jogo.
-
-Habilitar:
+Use a legally obtained game installation, compatible BepInEx and COTLMP, PowerShell and a .NET SDK compatible with the project. Back up saves and close the game. From the repository root, adjust the example installation path:
 
 ```powershell
-.\tools\configure-coop-expansion.ps1 -GamePath "CAMINHO_DO_JOGO" -EnableAll
-```
-
-O script altera apenas as chaves dos módulos pedidos e faz backup antes.
-
-**Risco experimental:** nenhum módulo da expansão foi validado em sessão real de dois jogadores.
-Consulte [`docs/coop-expansion-0.19.3.md`](docs/coop-expansion-0.19.3.md) e
-[`docs/coop-expansion-test-matrix.md`](docs/coop-expansion-test-matrix.md).
-
-## Estado atual
-
-Versão 0.19.3. Todas as funcionalidades vêm **desligadas por padrão** e são habilitadas em
-`BepInEx/config/com.kauay.cotlmp.basefreedom.cfg`.
-
-Consulte [`docs/base-freedom-hardening-0.14.0.md`](docs/base-freedom-hardening-0.14.0.md) para o
-endurecimento de lifecycle mais recente.
-
-## Diagnóstico
-
-`[Diagnostics]`, `[Interaction Recorder]` e `[Logging] VerboseOperationalLogging` permanecem `false`
-durante o uso normal. Com eles desligados, os rastreadores pesados nem são instanciados; startup,
-avisos, erros, transições de cena e resumos de sessão continuam registrados.
-
-## Desenvolvimento local
-
-Consulte [`docs/bootstrap-guide.md`](docs/bootstrap-guide.md).
-
-Fluxo principal:
-
-```powershell
-.\tools\setup-references.ps1 -GamePath "CAMINHO_DO_JOGO"
+$GamePath = "C:\Games\Cult of the Lamb"
+.\tools\setup-references.ps1 -GamePath $GamePath
 .\tools\build-release.ps1
-.\tools\install-local.ps1 -GamePath "CAMINHO_DO_JOGO" -Build
+.\tools\install-local.ps1 -GamePath $GamePath
 ```
 
-## Arquivos proprietários
+The build produces `artifacts/Release/COTLMP.BaseFreedom.dll`. Check the BepInEx log, then enable desired features in `BepInEx/config/com.kauay.cotlmp.basefreedom.cfg`. To uninstall, close the game and remove only the plugin directory under `BepInEx/plugins/COTLMP.BaseFreedom`.
 
-Este repositório não versiona:
+## Development and contributions
 
-- DLLs do Cult of the Lamb;
-- arquivos do BepInEx;
-- DLLs originais do COTLMP;
-- assets do jogo;
-- arquivos de save;
-- logs pessoais.
+See the [bootstrap guide](docs/bootstrap-guide.md), [technical documentation](docs/README.md) and [validation matrix](docs/coop-expansion-test-matrix.md). Include game, mod and BepInEx versions, player count and reproduction steps when reporting issues. Remove personal information from diagnostics before sharing.
 
-Esses arquivos devem permanecer em `references-local`, que está ignorada pelo Git.
+Third-party assemblies, assets, saves, decompiled sources, generated metadata and raw diagnostics must remain local. This is an unofficial project, not affiliated with the game developer or publisher. Third-party rights remain with their respective holders.
 
-## Estrutura
-
-- `src`: código-fonte do plugin;
-- `tools`: scripts de build, instalação e diagnóstico;
-- `docs`: arquitetura, testes e engenharia reversa;
-- `references-local`: dependências locais não versionadas;
-- `diagnostics-local`: logs e diagnósticos não versionados.
+**Publication status:** source licensing and historical distribution review are pending. This README does not grant an open-source license.

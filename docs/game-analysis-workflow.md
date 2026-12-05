@@ -19,26 +19,21 @@ Permanecem apenas no computador:
 - `diagnostics-local`;
 - DLLs, decompilação, logs brutos e saves.
 
-Podem ser versionados após revisão:
-
-- `game-knowledge/generated/targeted-index.json`;
-- `game-knowledge/generated/targeted-index.md`.
-
-Esses relatórios contêm somente metadados; não contêm corpos de métodos ou código decompilado.
+Os relatórios gerados em `game-knowledge/generated/` também permanecem locais. Embora não incluam corpos de métodos, derivam de assemblies de terceiros e não devem ser publicados sem revisão de direitos e conteúdo.
 
 ## Preparação completa
 
 Com o jogo fechado:
 
 ```powershell
-Set-Location -LiteralPath "C:\Users\Kauay Felipe\Desktop\github-cult"
+Set-Location -LiteralPath "C:\Projects\cotlmp-base-freedom"
 
 git fetch origin
 git switch agent/game-knowledge-infrastructure
 git pull
 
 .\tools\prepare-game-analysis.ps1 `
-  -GamePath "C:\Games\Instalados\Cult of the Lamb"
+  -GamePath "C:\Games\Cult of the Lamb"
 ```
 
 A preparação:
@@ -53,7 +48,7 @@ A decompilação é opcional e não bloqueia o restante do processo. Para ignor�
 
 ```powershell
 .\tools\prepare-game-analysis.ps1 `
-  -GamePath "C:\Games\Instalados\Cult of the Lamb" `
+  -GamePath "C:\Games\Cult of the Lamb" `
   -IncludeLocalDecompilation $false
 ```
 
@@ -75,7 +70,7 @@ Na mesma execução do jogo:
 
 ```powershell
 .\tools\export-interaction-diagnostics.ps1 `
-  -GamePath "C:\Games\Instalados\Cult of the Lamb"
+  -GamePath "C:\Games\Cult of the Lamb"
 ```
 
 Arquivo gerado:
@@ -86,22 +81,14 @@ diagnostics-local\interaction-session-latest.txt
 
 O log registra somente objetos correspondentes aos termos configurados, incluindo transições `OBJECT_ADDED`, `OBJECT_CHANGED` e `OBJECT_REMOVED`.
 
-## Publicar o conhecimento sanitizado
+## Manter os metadados locais
 
-Revise os dois arquivos em `game-knowledge/generated`. Depois:
-
-```powershell
-git add game-knowledge/generated
-git commit -m "docs: add generated game knowledge index"
-git push
-```
-
-Nunca execute `git add -f` sobre `references-local`, `analysis-local` ou `diagnostics-local`.
+Os arquivos de `game-knowledge/generated/` são regeneráveis e ignorados pelo Git. Compartilhe somente conclusões técnicas próprias que tenham sido revisadas; não force a inclusão de saídas geradas, referências, fontes decompiladas ou diagnósticos.
 
 ## Desativar o gravador
 
 ```powershell
 .\tools\configure-interaction-recorder.ps1 `
-  -GamePath "C:\Games\Instalados\Cult of the Lamb" `
+  -GamePath "C:\Games\Cult of the Lamb" `
   -Enabled $false
 ```

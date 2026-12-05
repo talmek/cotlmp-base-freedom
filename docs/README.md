@@ -1,6 +1,6 @@
 # Índice da documentação
 
-Versão atual: **0.19.3**. Esta pasta descreve o código do HEAD.
+Versão do código: **0.19.10**. A documentação histórica da expansão cobre até 0.19.3; não implica validação em jogo da versão atual. Esta pasta descreve o código do HEAD.
 
 Os documentos abaixo estão em três grupos. Os do primeiro grupo são **vivos** — descrevem o código
 como ele está agora e são atualizados junto com ele. Os demais são **históricos** e não são

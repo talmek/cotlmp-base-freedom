@@ -18,11 +18,11 @@ Todos ficam desativados por padrão. O `Targeted Method Tracer` é ativado junto
 
 ```powershell
 .\tools\configure-runtime-diagnostics.ps1 `
-  -GamePath "C:\Games\Instalados\Cult of the Lamb" `
+  -GamePath "C:\Games\Cult of the Lamb" `
   -Enabled $false
 
 .\tools\configure-interaction-recorder.ps1 `
-  -GamePath "C:\Games\Instalados\Cult of the Lamb" `
+  -GamePath "C:\Games\Cult of the Lamb" `
   -Enabled $false
 ```
 
@@ -48,11 +48,11 @@ Com o jogo fechado:
 
 ```powershell
 .\tools\configure-runtime-diagnostics.ps1 `
-  -GamePath "C:\Games\Instalados\Cult of the Lamb" `
+  -GamePath "C:\Games\Cult of the Lamb" `
   -Enabled $false
 
 .\tools\configure-interaction-recorder.ps1 `
-  -GamePath "C:\Games\Instalados\Cult of the Lamb" `
+  -GamePath "C:\Games\Cult of the Lamb" `
   -Enabled $true
 ```
 
@@ -75,7 +75,7 @@ A sessão deve ser executada somente quando a implementação da PR atingir um c
 
 ```powershell
 .\tools\export-interaction-diagnostics.ps1 `
-  -GamePath "C:\Games\Instalados\Cult of the Lamb"
+  -GamePath "C:\Games\Cult of the Lamb"
 ```
 
 Arquivo gerado:
@@ -98,7 +98,7 @@ Após exportar:
 
 ```powershell
 .\tools\configure-interaction-recorder.ps1 `
-  -GamePath "C:\Games\Instalados\Cult of the Lamb" `
+  -GamePath "C:\Games\Cult of the Lamb" `
   -Enabled $false
 ```
 

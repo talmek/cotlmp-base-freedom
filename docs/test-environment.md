@@ -2,9 +2,9 @@
 
 ## Caminhos locais
 
-- Instalação do jogo: `C:\Games\Instalados\Cult of the Lamb`
-- Saves: `C:\Users\Kauay Felipe\AppData\LocalLow\Massive Monster`
-- Repositório local: `C:\Users\Kauay Felipe\Desktop\github-cult`
+- Instalação do jogo: `C:\Games\Cult of the Lamb`
+- Saves: `%USERPROFILE%\AppData\LocalLow\Massive Monster`
+- Repositório local: `C:\Projects\cotlmp-base-freedom`
 - Backup dos saves: confirmado pelo usuário antes do primeiro teste
 
 ## Jogo

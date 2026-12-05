@@ -10,15 +10,15 @@ With the game closed:
 
 ```powershell
 .\tools\configure-runtime-diagnostics.ps1 `
-  -GamePath "C:\Games\Instalados\Cult of the Lamb" `
+  -GamePath "C:\Games\Cult of the Lamb" `
   -Enabled $false
 
 .\tools\configure-interaction-recorder.ps1 `
-  -GamePath "C:\Games\Instalados\Cult of the Lamb" `
+  -GamePath "C:\Games\Cult of the Lamb" `
   -Enabled $false
 
 .\tools\configure-independent-planting.ps1 `
-  -GamePath "C:\Games\Instalados\Cult of the Lamb" `
+  -GamePath "C:\Games\Cult of the Lamb" `
   -Enabled $true
 ```
 
@@ -98,7 +98,7 @@ After closing the game:
 
 ```powershell
 .\tools\export-interaction-diagnostics.ps1 `
-  -GamePath "C:\Games\Instalados\Cult of the Lamb"
+  -GamePath "C:\Games\Cult of the Lamb"
 ```
 
 The export includes:
@@ -116,6 +116,6 @@ After the controlled session:
 
 ```powershell
 .\tools\configure-independent-planting.ps1 `
-  -GamePath "C:\Games\Instalados\Cult of the Lamb" `
+  -GamePath "C:\Games\Cult of the Lamb" `
   -Enabled $false
 ```

@@ -74,4 +74,4 @@ Write-Host "Full local metadata (ignored by Git): $fullOutput"
 Write-Host "Sanitized JSON: $filteredOutput"
 Write-Host "Sanitized Markdown: $markdownOutput"
 Write-Host ''
-Write-Host 'Review the sanitized files, then version only game-knowledge/generated.'
+Write-Host 'Keep generated reports local; do not commit metadata derived from third-party assemblies.'
